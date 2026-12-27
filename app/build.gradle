@@ -5,9 +5,10 @@ android {
     defaultConfig {
         applicationId 'com.innova.ts18.launcher'
         minSdk 23
+        manifestPlaceholders = [MAPS_API_KEY: (System.getenv('MAPS_API_KEY') ?: 'NOT_CONFIGURED')]
         targetSdk 32
-        versionCode 4
-        versionName '0.3.1'
+        versionCode 5
+        versionName '0.4.0'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -15,4 +16,4 @@ android {
     }
 }
 
-dependencies { implementation 'org.osmdroid:osmdroid-android:6.1.20' }
+dependencies { implementation 'com.google.android.gms:play-services-maps:19.2.0' }

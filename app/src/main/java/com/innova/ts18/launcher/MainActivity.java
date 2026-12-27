@@ -16,12 +16,11 @@ import android.view.*;
 import android.widget.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
-import org.osmdroid.config.Configuration;
-import org.osmdroid.views.MapView;
-import org.osmdroid.tileprovider.tilesource.XYTileSource;
-import org.osmdroid.util.GeoPoint;
-import org.osmdroid.views.overlay.mylocation.MyLocationNewOverlay;
-import org.osmdroid.views.overlay.mylocation.GpsMyLocationProvider;
+import com.google.android.gms.maps.MapView;
+import com.google.android.gms.maps.GoogleMap;
+import com.google.android.gms.maps.CameraUpdateFactory;
+import com.google.android.gms.maps.model.LatLng;
+import com.google.android.gms.maps.model.CameraPosition;
 
 public class MainActivity extends Activity {
     private android.content.SharedPreferences prefs;
@@ -32,21 +31,21 @@ public class MainActivity extends Activity {
     private static final int PICK_SCENE=301, PICK_CAR=302, MAP_PERMISSION=303, IMAGE_PERMISSION=304;
     private int pendingImageRequest=PICK_CAR;
     private MapView mapView;
-    private MyLocationNewOverlay locationOverlay;
-    private GeoPoint mapCenter=new GeoPoint(24.0,45.0);
-    private double mapZoom=5.0;
+    private GoogleMap googleMap;
+    private CameraPosition mapCamera=new CameraPosition(new LatLng(24.0,45.0),5f,0f,0f);
+    private boolean mapStarted;
+    private boolean activityStarted;
     private boolean resumed;
     private boolean followLocation;
-    private TextView mapStatus;
     private TextView clock,date,track,artist,source,elapsed,total,play;
     private ImageView album;
     private SeekBar seek;
     private boolean dragging;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private MediaController controller;
-    private final String[] defaultApps={"com.android.chrome","com.google.android.youtube","",""};
-    private final String[] defaultLabels={"المتصفح","YouTube","الراديو","الفيديو"};
-    private final String[] defaultSymbols={"◎","▶","▤","▸"};
+    private final String[] defaultApps={"com.android.chrome",""};
+    private final String[] defaultLabels={"المتصفح","اختصار"};
+    private final String[] defaultSymbols={"◎","+"};
     private final Runnable refresh=new Runnable(){public void run(){update();handler.postDelayed(this,1000);}};
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
@@ -55,7 +54,6 @@ public class MainActivity extends Activity {
         accent=prefs.getInt("accent",0xff28ed70);
         loadScene();
         followLocation=prefs.getBoolean("mapFollow",false);
-        setupMapConfig();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         root=new FrameLayout(this);
         root.setBackgroundColor(0xff020a0b);
@@ -64,8 +62,11 @@ public class MainActivity extends Activity {
             if(r-l!=or-ol || bot-t!=ob-ot) root.post(()->build());
         });
     }
+    @Override protected void onStart(){super.onStart();activityStarted=true;if(mapView!=null&&!mapStarted){mapView.onStart();mapStarted=true;}}
     @Override protected void onResume(){super.onResume();resumed=true;if(mapView!=null){mapView.onResume();if(followLocation&&hasLocation())startLocation();}handler.removeCallbacks(refresh);handler.post(refresh);}
-    @Override protected void onPause(){resumed=false;if(locationOverlay!=null)locationOverlay.disableMyLocation();if(mapView!=null)mapView.onPause();handler.removeCallbacks(refresh);super.onPause();}
+    @Override protected void onPause(){if(googleMap!=null){try{googleMap.setMyLocationEnabled(false);}catch(Exception ignored){}}if(mapView!=null)mapView.onPause();resumed=false;handler.removeCallbacks(refresh);super.onPause();}
+    @Override protected void onStop(){if(mapView!=null&&mapStarted){mapView.onStop();mapStarted=false;}activityStarted=false;super.onStop();}
+    @Override public void onLowMemory(){super.onLowMemory();if(mapView!=null)mapView.onLowMemory();}
     @Override protected void onDestroy(){handler.removeCallbacks(refresh);releaseMap();super.onDestroy();}
     private void add(FrameLayout parent,View v,int x,int y,int w,int h){
         FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(Math.max(1,Math.round(w*sx)),Math.max(1,Math.round(h*sy)));
@@ -100,11 +101,11 @@ public class MainActivity extends Activity {
         label(root,"⌂",24,4,55,47,35,Color.WHITE,true).setOnClickListener(v->update());
         label(root,"Innova TS18",86,4,240,47,21,0xffbdd0cf,false);
         label(root,"الواجهة الرئيسية",925,4,320,47,24,Color.WHITE,true);
-        FrameLayout nav=box(30,82,565,370);
-        label(nav,"الملاحة",18,4,527,45,29,Color.WHITE,true);
+        FrameLayout nav=box(30,66,565,628);
+        label(nav,"Google Maps",18,4,527,42,28,Color.WHITE,true);
         makeMap(nav);
-        control(nav,"موقعي",12,310,170,50,()->requestMapLocation());
-        control(nav,"فتح الملاحة",190,310,363,50,()->openChoice("nav","اختيار تطبيق الملاحة","com.google.android.apps.maps"));
+        control(nav,"موقعي",12,565,170,50,()->requestMapLocation());
+        control(nav,"فتح Google Maps",190,565,363,50,()->openGoogleMaps());
         FrameLayout car= new FrameLayout(this);
         car.setClipChildren(true);add(root,car,930,66,320,147);
         if(carPhoto!=null){
@@ -146,30 +147,33 @@ public class MainActivity extends Activity {
         control(music,"▶|",266,150,76,62,()->transport(3));
         control(music,"+15",348,150,76,62,()->transport(4));
         FrameLayout phone=box(1056,226,194,226);
-        label(phone,"☎",8,24,178,100,78,accent,true);
-        label(phone,"الهاتف",8,126,178,50,29,Color.WHITE,true);
-        label(phone,"فتح التطبيق",8,176,178,32,18,0xffb3cccc,false);
-        phone.setOnClickListener(v->openChoice("phone","اختيار تطبيق الهاتف أو البلوتوث","com.android.dialer"));
-        phone.setOnLongClickListener(v->{pick("phone","اختيار تطبيق الهاتف أو البلوتوث",null);return true;});
-        dock(30,0,"الإعدادات","⚙",null);
-        dock(233,1,"التطبيقات","▦",null);
-        for(int i=0;i<4;i++)dock(436+203*i,i+2,defaultLabels[i],defaultSymbols[i],prefs.getString("slot"+i,defaultApps[i]));
-        FrameLayout colors=box(150,629,980,65);
-        label(colors,"لون الواجهة",8,0,190,65,24,Color.WHITE,true);
-        control(colors,"◉",203,7,75,51,()->customColor());
+        String projection=prefs.getString("projection","");
+        Drawable projectionIcon=appIcon(projection);
+        if(projectionIcon!=null){ImageView iv=new ImageView(this);iv.setImageDrawable(projectionIcon);iv.setScaleType(ImageView.ScaleType.FIT_CENTER);add(phone,iv,64,30,66,66);}
+        else label(phone,"▣",8,20,178,86,60,accent,true);
+        label(phone,"Android Auto",4,108,186,48,22,Color.WHITE,true);
+        label(phone,appLabel(projection,"ربط الجوال"),8,160,178,36,17,0xffb3cccc,false);
+        phone.setOnClickListener(v->openProjection());
+        phone.setOnLongClickListener(v->{pick("projection","اختيار تطبيق ربط الهاتف (ZLink / TLink / AutoKit)",null);return true;});
+        dock(607,0,"الإعدادات","⚙",null);
+        dock(770,1,"التطبيقات","▦",null);
+        for(int i=0;i<2;i++)dock(933+163*i,i+2,defaultLabels[i],defaultSymbols[i],prefs.getString("slot"+i,defaultApps[i]));
+        FrameLayout colors=box(607,594,643,100);
+        label(colors,"لون الواجهة",8,5,170,33,20,Color.WHITE,true);
+        control(colors,"◉",179,5,54,32,()->customColor());
         int[] palette={0xff28ed70,0xff168dff,0xffae47ff,0xffff3555,0xffff951c,0xffffd21f,0xff25d9e8};
         for(int i=0;i<palette.length;i++){
-            int c=palette[i];TextView t=label(colors,c==accent?"✓":"",290+i*96,9,48,48,26,Color.WHITE,true);
+            int c=palette[i];TextView t=label(colors,c==accent?"✓":"",28+i*85,48,42,42,23,Color.WHITE,true);
             GradientDrawable d=new GradientDrawable();d.setShape(GradientDrawable.OVAL);d.setColor(c);d.setStroke(2,0xffe0eeee);t.setBackground(d);t.setContentDescription("تغيير لون الواجهة");t.setOnClickListener(v->setAccent(c));
         }
         update();
     }
     private void dock(int x,int index,String title,String symbol,String pkg){
-        FrameLayout f=box(x,475,190,111);
+        FrameLayout f=box(x,475,154,100);
         Drawable icon=appIcon(pkg);
-        if(icon!=null){ImageView iv=new ImageView(this);iv.setImageDrawable(icon);add(f,iv,70,8,50,50);}
-        else label(f,symbol,10,5,170,58,42,Color.WHITE,true);
-        label(f,appLabel(pkg,title),4,66,182,36,21,Color.WHITE,true);
+        if(icon!=null){ImageView iv=new ImageView(this);iv.setImageDrawable(icon);add(f,iv,58,8,38,38);}
+        else label(f,symbol,8,5,138,48,34,Color.WHITE,true);
+        label(f,appLabel(pkg,title),4,54,146,35,19,Color.WHITE,true);
         if(index==0)f.setOnClickListener(v->settingsMenu());
         else if(index==1)f.setOnClickListener(v->pick(null,"التطبيقات المثبتة",null));
         else{
@@ -302,72 +306,83 @@ public class MainActivity extends Activity {
             case 9:prefs.edit().putInt("carSize",100).putInt("carX",0).putInt("carY",0).putBoolean("carFill",false).apply();build();break;
         }}).setNegativeButton("إغلاق",null).show();
     }
-    private void setupMapConfig(){
-        java.io.File base=new java.io.File(getCacheDir(),"osm");
-        java.io.File tiles=new java.io.File(base,"tiles");tiles.mkdirs();
-        Configuration.getInstance().setOsmdroidBasePath(base);
-        Configuration.getInstance().setOsmdroidTileCache(tiles);
-        Configuration.getInstance().setUserAgentValue("InnovaTS18Launcher/0.3 (https://github.com/aradee3-commits/Innova-TS18-Launcher)");
-        Configuration.getInstance().setTileFileSystemCacheMaxBytes(100L*1024*1024);
-        Configuration.getInstance().setTileFileSystemCacheTrimBytes(80L*1024*1024);
+    private boolean mapsConfigured(){
+        try{
+            ApplicationInfo info=getPackageManager().getApplicationInfo(getPackageName(),PackageManager.GET_META_DATA);
+            String key=info.metaData==null?null:info.metaData.getString("com.google.android.geo.API_KEY");
+            return key!=null&&!key.trim().isEmpty()&&!key.equals("NOT_CONFIGURED");
+        }catch(Exception e){return false;}
+    }
+    private void openGoogleMaps(){
+        if(!launch("com.google.android.apps.maps"))notice("تطبيق Google Maps غير مثبت أو غير متاح على الشاشة");
+    }
+    private void openProjection(){
+        String selected=prefs.getString("projection","");
+        if(launch(selected))return;
+        pick("projection","اختر تطبيق ربط الهاتف المثبت على الشاشة",null);
+    }
+    private void mapFallback(FrameLayout nav,String message){
+        label(nav,"Google Maps",10,155,545,70,42,Color.WHITE,true);
+        TextView hint=label(nav,message,22,235,521,105,23,0xffb3cccc,false);
+        hint.setMaxLines(3);hint.setEllipsize(null);
+        control(nav,"فتح التطبيق الأصلي",65,367,435,66,()->openGoogleMaps());
     }
     private void makeMap(FrameLayout nav){
+        if(!mapsConfigured()){mapFallback(nav,"الخريطة داخل الإطار تحتاج تفعيل Maps SDK ومفتاح Google مخصصًا للتطبيق");return;}
+        if(com.google.android.gms.common.GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(this)!=com.google.android.gms.common.ConnectionResult.SUCCESS){
+            mapFallback(nav,"خدمات Google Play غير متاحة؛ استخدم التطبيق الأصلي");return;
+        }
         try{
-            mapView=new MapView(this);
-            mapView.setTileSource(new XYTileSource("OSMStandard",0,19,256,".png",new String[]{"https://tile.openstreetmap.org/"},"© OpenStreetMap contributors"));
-            mapView.setMultiTouchControls(true);
-            mapView.setMinZoomLevel(3.0);mapView.setMaxZoomLevel(19.0);
-            mapView.getController().setZoom(mapZoom);
-            mapView.getController().setCenter(mapCenter);
-            add(nav,mapView,12,52,541,230);
-            mapStatus=label(nav,"© OpenStreetMap contributors",12,282,541,26,16,Color.WHITE,false);
-            mapStatus.setContentDescription("حقوق الخريطة OpenStreetMap");
-            mapStatus.setOnClickListener(v->{try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://www.openstreetmap.org/copyright")));}catch(Exception e){}});
-            GpsMyLocationProvider gps=new GpsMyLocationProvider(this);
-            gps.addLocationSource(android.location.LocationManager.NETWORK_PROVIDER);
-            locationOverlay=new MyLocationNewOverlay(gps,mapView);
-            mapView.getOverlays().add(locationOverlay);
-            if(resumed){mapView.onResume();if(followLocation&&hasLocation())startLocation();}
+            MapView created=new MapView(this);
+            mapView=created;
+            created.onCreate(null);
+            add(nav,created,12,49,541,503);
+            created.getMapAsync(map->{
+                if(mapView!=created)return;
+                googleMap=map;
+                map.moveCamera(CameraUpdateFactory.newCameraPosition(mapCamera));
+                map.getUiSettings().setZoomControlsEnabled(true);
+                map.getUiSettings().setMapToolbarEnabled(true);
+                if(resumed&&followLocation&&hasLocation())startLocation();
+            });
+            if(activityStarted){created.onStart();mapStarted=true;}
+            if(resumed)created.onResume();
         }catch(Exception e){
-            releaseMap();
-            label(nav,"الخريطة غير متاحة على هذا النظام",12,90,541,90,23,Color.WHITE,true);
-            label(nav,"استخدم زر فتح الملاحة",12,188,541,75,21,Color.WHITE,false);
+            MapView failed=mapView;releaseMap();if(failed!=null)nav.removeView(failed);
+            mapFallback(nav,"تعذر تشغيل خرائط Google داخل الإطار");
         }
     }
     private void releaseMap(){
         if(mapView!=null){
             try{
-                org.osmdroid.api.IGeoPoint center=mapView.getMapCenter();
-                if(center!=null)mapCenter=new GeoPoint(center.getLatitude(),center.getLongitude());
-                mapZoom=mapView.getZoomLevelDouble();
-                if(locationOverlay!=null)locationOverlay.disableMyLocation();
-                mapView.onPause();mapView.onDetach();
+                if(googleMap!=null){mapCamera=googleMap.getCameraPosition();try{googleMap.setMyLocationEnabled(false);}catch(Exception ignored){}}
+                if(resumed)mapView.onPause();
+                if(mapStarted)mapView.onStop();
+                mapView.onDestroy();
             }catch(Exception ignored){}
         }
-        mapView=null;locationOverlay=null;mapStatus=null;
+        mapView=null;googleMap=null;mapStarted=false;
     }
     private boolean hasLocation(){
         return checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED||
                checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED;
     }
     private void requestMapLocation(){
-        if(mapView==null){notice("الخريطة غير متاحة");return;}
+        if(googleMap==null){notice("الخريطة داخل الإطار غير متاحة؛ افتح Google Maps");return;}
         if(!hasLocation()){
             new AlertDialog.Builder(this).setTitle("عرض موقعك على الخريطة")
-            .setMessage("يستخدم التطبيق الموقع أثناء ظهور الواجهة فقط. يطلب خريطة المنطقة من OpenStreetMap عبر الإنترنت. يمكنك رفض الإذن واستخدام الخريطة دون موقعك.")
+            .setMessage("يستخدم التطبيق الموقع أثناء ظهور الواجهة فقط لعرضه في خرائط Google. يمكنك رفض الإذن واستخدام الخريطة دون موقعك.")
             .setPositiveButton("متابعة",(d,w)->requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION,android.Manifest.permission.ACCESS_COARSE_LOCATION},MAP_PERMISSION))
             .setNegativeButton("إلغاء",null).show();return;
         }
         followLocation=true;prefs.edit().putBoolean("mapFollow",true).apply();startLocation();
     }
     private void startLocation(){
-        if(locationOverlay==null||!hasLocation()||!resumed)return;
+        if(googleMap==null||!hasLocation()||!resumed)return;
         try{
-            if(locationOverlay.enableMyLocation()){
-                locationOverlay.enableFollowLocation();
-                if(mapView.getZoomLevelDouble()<14)mapView.getController().setZoom(15.0);
-            }else notice("تحقق من تشغيل الموقع GPS");
-        }catch(Exception e){notice("تعذر الحصول على الموقع");}
+            googleMap.setMyLocationEnabled(true);
+            googleMap.getUiSettings().setMyLocationButtonEnabled(true);
+        }catch(Exception e){notice("تعذر عرض الموقع");}
     }
     @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){
         super.onRequestPermissionsResult(request,permissions,grants);
@@ -378,7 +393,7 @@ public class MainActivity extends Activity {
         }
         if(request==MAP_PERMISSION){if(hasLocation()){followLocation=true;prefs.edit().putBoolean("mapFollow",true).apply();startLocation();}else notice("يمكن استخدام الخريطة دون إذن الموقع");}
     }
-    private void stopLocation(){followLocation=false;prefs.edit().putBoolean("mapFollow",false).apply();if(locationOverlay!=null){locationOverlay.disableFollowLocation();locationOverlay.disableMyLocation();}}
+    private void stopLocation(){followLocation=false;prefs.edit().putBoolean("mapFollow",false).apply();if(googleMap!=null){try{googleMap.setMyLocationEnabled(false);}catch(Exception ignored){}}}
     private void setAccent(int c){accent=c;prefs.edit().putInt("accent",c).apply();build();}
     private void customColor(){
         LinearLayout ll=new LinearLayout(this);ll.setOrientation(1);ll.setPadding(24,20,24,20);
@@ -410,9 +425,9 @@ public class MainActivity extends Activity {
         }).setNegativeButton("إلغاء",null).show();
     }
     private void openSettings(String action){try{startActivity(new Intent(action));}catch(Exception e){notice("الخيار غير متاح على هذا النظام");}}
-    private void settingsMenu(){String[] options={"إعدادات أندرويد","تغيير الواجهة الافتراضية","إذن التحكم بالموسيقى (الوصول للإشعارات)","اختيار تطبيق الملاحة","اختيار تطبيق الهاتف","ترتيب التطبيقات المفضلة","اختيار لون مخصص","تخصيص الخلفية والسيارة","إيقاف تتبع الموقع"};
-        new AlertDialog.Builder(this).setTitle("الإعدادات").setItems(options,(d,w)->{switch(w){case 0:openSettings(Settings.ACTION_SETTINGS);break;case 1:openSettings(Settings.ACTION_HOME_SETTINGS);break;case 2:openSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);break;case 3:pick("nav","اختيار الملاحة",null);break;case 4:pick("phone","اختيار الهاتف",null);break;case 5:reorder();break;case 6:customColor();break;case 7:visualMenu();break;case 8:stopLocation();break;}}).setNegativeButton("إغلاق",null).show();}
-    private void reorder(){String[] n=new String[4];for(int i=0;i<4;i++)n[i]=appLabel(prefs.getString("slot"+i,defaultApps[i]),defaultLabels[i]);new AlertDialog.Builder(this).setTitle("اختر الخانة الأولى").setItems(n,(d,a)->new AlertDialog.Builder(this).setTitle("تبديلها مع").setItems(n,(d2,b)->{String p=prefs.getString("slot"+a,defaultApps[a]),q=prefs.getString("slot"+b,defaultApps[b]);prefs.edit().putString("slot"+a,q).putString("slot"+b,p).apply();build();}).show()).show();}
+    private void settingsMenu(){String[] options={"إعدادات أندرويد","تغيير الواجهة الافتراضية","إذن التحكم بالموسيقى (الوصول للإشعارات)","فتح Google Maps","اختيار تطبيق ربط الهاتف","ترتيب التطبيقين المفضلين","اختيار لون مخصص","تخصيص الخلفية والسيارة","إيقاف تتبع الموقع"};
+        new AlertDialog.Builder(this).setTitle("الإعدادات").setItems(options,(d,w)->{switch(w){case 0:openSettings(Settings.ACTION_SETTINGS);break;case 1:openSettings(Settings.ACTION_HOME_SETTINGS);break;case 2:openSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);break;case 3:openGoogleMaps();break;case 4:pick("projection","اختيار تطبيق ربط الهاتف",null);break;case 5:reorder();break;case 6:customColor();break;case 7:visualMenu();break;case 8:stopLocation();break;}}).setNegativeButton("إغلاق",null).show();}
+    private void reorder(){String[] n=new String[2];for(int i=0;i<2;i++)n[i]=appLabel(prefs.getString("slot"+i,defaultApps[i]),defaultLabels[i]);new AlertDialog.Builder(this).setTitle("اختر الخانة الأولى").setItems(n,(d,a)->new AlertDialog.Builder(this).setTitle("تبديلها مع").setItems(n,(d2,b)->{String p=prefs.getString("slot"+a,defaultApps[a]),q=prefs.getString("slot"+b,defaultApps[b]);prefs.edit().putString("slot"+a,q).putString("slot"+b,p).apply();build();}).show()).show();}
     private MediaController current(){
         String selected=prefs.getString("music","");
         try{
