@@ -22,6 +22,9 @@ public class MainActivity extends Activity {
     private FrameLayout root;
     private float sx=1, sy=1;
     private int accent;
+    private Bitmap scenePhoto, sceneTinted;
+    private int sceneTintColor;
+    private static final int PICK_SCENE=301;
     private TextView clock,date,track,artist,source,elapsed,total,play;
     private ImageView album;
     private SeekBar seek;
@@ -36,6 +39,7 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         prefs=getSharedPreferences("innova_layout",MODE_PRIVATE);
         accent=prefs.getInt("accent",0xff28ed70);
+        loadScene();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         root=new FrameLayout(this);
         root.setBackgroundColor(0xff020a0b);
@@ -80,9 +84,18 @@ public class MainActivity extends Activity {
         label(nav,"اضغط لفتح تطبيق الخرائط",15,289,535,52,25,Color.WHITE,true);
         nav.setOnClickListener(v->openChoice("nav","اختيار تطبيق الملاحة","com.google.android.apps.maps"));
         nav.setOnLongClickListener(v->{pick("nav","اختيار تطبيق الملاحة",null);return true;});
-        clock=label(root,"--:--",610,77,320,95,68,Color.WHITE,true);
-        date=label(root,"",610,168,320,40,22,Color.WHITE,false);
-        add(root,new CarArt(this),930,70,312,145);
+        if(scenePhoto!=null){
+            ImageView scene=new ImageView(this);
+            scene.setScaleType(ImageView.ScaleType.FIT_XY);
+            scene.setImageBitmap(themedScene());
+            add(root,scene,607,66,643,147);
+        }else{
+            add(root,new CarArt(this),930,70,312,145);
+        }
+        clock=label(root,"--:--",610,85,320,90,76,Color.WHITE,true);
+        clock.setShadowLayer(5*sy,0,3*sy,0xff02090b);
+        date=label(root,"",610,172,320,38,22,Color.WHITE,false);
+        date.setShadowLayer(4*sy,0,2*sy,0xff02090b);
         FrameLayout music=box(607,226,438,226);
         album=new ImageView(this);album.setScaleType(ImageView.ScaleType.CENTER_CROP);add(music,album,14,13,62,62);
         source=label(music,"الموسيقى ▾",82,8,338,37,27,Color.WHITE,true);
@@ -140,6 +153,60 @@ public class MainActivity extends Activity {
         }
     }
     private void notice(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
+    private void loadScene(){
+        scenePhoto=null;sceneTinted=null;
+        try(java.io.InputStream in=openFileInput("innova_scene.jpg")){
+            scenePhoto=BitmapFactory.decodeStream(in);
+        }catch(Exception ignored){}
+        if(scenePhoto==null){
+            try(java.io.InputStream in=getAssets().open("innova_scene.jpg")){
+                scenePhoto=BitmapFactory.decodeStream(in);
+            }catch(Exception ignored){}
+        }
+    }
+    private Bitmap themedScene(){
+        if(scenePhoto==null)return null;
+        if(sceneTinted!=null&&sceneTintColor==accent)return sceneTinted;
+        int w=scenePhoto.getWidth(),h=scenePhoto.getHeight();
+        int[] px=new int[w*h];scenePhoto.getPixels(px,0,w,0,0,w,h);
+        float[] theme=new float[3],hsv=new float[3];Color.colorToHSV(accent,theme);
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+            boolean light=(x<w*0.18&&y<h*0.30)||(x>w*0.86&&y>h*0.65)||(x>w*0.20&&x<w*0.52&&y>h*0.85);
+            if(!light)continue;
+            int i=y*w+x,c=px[i],r=Color.red(c),g=Color.green(c),b=Color.blue(c);
+            if(g>95&&g>r*1.55f&&g>b*1.3f){
+                Color.colorToHSV(c,hsv);hsv[0]=theme[0];hsv[1]*=theme[1];px[i]=Color.HSVToColor(hsv);
+            }
+        }
+        sceneTinted=Bitmap.createBitmap(px,w,h,Bitmap.Config.ARGB_8888);sceneTintColor=accent;
+        return sceneTinted;
+    }
+    private void chooseScene(){
+        try{
+            Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("image/*");i.addCategory(Intent.CATEGORY_OPENABLE);
+            startActivityForResult(i,PICK_SCENE);
+        }catch(Exception e){notice("اختيار الصور غير متاح");}
+    }
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);
+        if(request!=PICK_SCENE||result!=RESULT_OK||data==null||data.getData()==null)return;
+        try{
+            BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
+            try(java.io.InputStream in=getContentResolver().openInputStream(data.getData())){BitmapFactory.decodeStream(in,null,bounds);}
+            if(bounds.outWidth<=0||bounds.outHeight<=0)throw new java.io.IOException("Invalid image");
+            BitmapFactory.Options o=new BitmapFactory.Options();o.inSampleSize=1;
+            while(Math.max(bounds.outWidth,bounds.outHeight)/o.inSampleSize>1600)o.inSampleSize*=2;
+            Bitmap image;
+            try(java.io.InputStream in=getContentResolver().openInputStream(data.getData())){image=BitmapFactory.decodeStream(in,null,o);}
+            if(image==null)throw new java.io.IOException("Invalid image");
+            float ratio=643f/147f;
+            int w=image.getWidth(),h=image.getHeight();
+            if(w/(float)h>ratio){int nw=Math.max(1,Math.round(h*ratio));image=Bitmap.createBitmap(image,(w-nw)/2,0,nw,h);}
+            else {int nh=Math.max(1,Math.round(w/ratio));image=Bitmap.createBitmap(image,0,(h-nh)/2,w,nh);}
+            try(java.io.OutputStream out=openFileOutput("innova_scene.jpg",MODE_PRIVATE)){if(!image.compress(Bitmap.CompressFormat.JPEG,94,out))throw new java.io.IOException("Save failed");}
+            loadScene();build();notice("تم حفظ الخلفية");
+        }catch(Exception e){notice("تعذر تحميل الصورة");}
+    }
     private void setAccent(int c){accent=c;prefs.edit().putInt("accent",c).apply();build();}
     private void customColor(){
         LinearLayout ll=new LinearLayout(this);ll.setOrientation(1);ll.setPadding(24,20,24,20);
@@ -171,8 +238,8 @@ public class MainActivity extends Activity {
         }).setNegativeButton("إلغاء",null).show();
     }
     private void openSettings(String action){try{startActivity(new Intent(action));}catch(Exception e){notice("الخيار غير متاح على هذا النظام");}}
-    private void settingsMenu(){String[] options={"إعدادات أندرويد","تغيير الواجهة الافتراضية","إذن التحكم بالموسيقى (الوصول للإشعارات)","اختيار تطبيق الملاحة","اختيار تطبيق الهاتف","ترتيب التطبيقات المفضلة","اختيار لون مخصص"};
-        new AlertDialog.Builder(this).setTitle("الإعدادات").setItems(options,(d,w)->{switch(w){case 0:openSettings(Settings.ACTION_SETTINGS);break;case 1:openSettings(Settings.ACTION_HOME_SETTINGS);break;case 2:openSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);break;case 3:pick("nav","اختيار الملاحة",null);break;case 4:pick("phone","اختيار الهاتف",null);break;case 5:reorder();break;case 6:customColor();break;}}).setNegativeButton("إغلاق",null).show();}
+    private void settingsMenu(){String[] options={"إعدادات أندرويد","تغيير الواجهة الافتراضية","إذن التحكم بالموسيقى (الوصول للإشعارات)","اختيار تطبيق الملاحة","اختيار تطبيق الهاتف","ترتيب التطبيقات المفضلة","اختيار لون مخصص","اختيار صورة الخلفية","استعادة الخلفية الأصلية"};
+        new AlertDialog.Builder(this).setTitle("الإعدادات").setItems(options,(d,w)->{switch(w){case 0:openSettings(Settings.ACTION_SETTINGS);break;case 1:openSettings(Settings.ACTION_HOME_SETTINGS);break;case 2:openSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);break;case 3:pick("nav","اختيار الملاحة",null);break;case 4:pick("phone","اختيار الهاتف",null);break;case 5:reorder();break;case 6:customColor();break;case 7:chooseScene();break;case 8:deleteFile("innova_scene.jpg");loadScene();build();break;}}).setNegativeButton("إغلاق",null).show();}
     private void reorder(){String[] n=new String[4];for(int i=0;i<4;i++)n[i]=appLabel(prefs.getString("slot"+i,defaultApps[i]),defaultLabels[i]);new AlertDialog.Builder(this).setTitle("اختر الخانة الأولى").setItems(n,(d,a)->new AlertDialog.Builder(this).setTitle("تبديلها مع").setItems(n,(d2,b)->{String p=prefs.getString("slot"+a,defaultApps[a]),q=prefs.getString("slot"+b,defaultApps[b]);prefs.edit().putString("slot"+a,q).putString("slot"+b,p).apply();build();}).show()).show();}
     private MediaController current(){
         String selected=prefs.getString("music","");
