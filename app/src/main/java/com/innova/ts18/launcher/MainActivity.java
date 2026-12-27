@@ -16,15 +16,27 @@ import android.view.*;
 import android.widget.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
+import org.osmdroid.config.Configuration;
+import org.osmdroid.views.MapView;
+import org.osmdroid.tileprovider.tilesource.XYTileSource;
+import org.osmdroid.util.GeoPoint;
+import org.osmdroid.views.overlay.mylocation.MyLocationNewOverlay;
+import org.osmdroid.views.overlay.mylocation.GpsMyLocationProvider;
 
 public class MainActivity extends Activity {
     private android.content.SharedPreferences prefs;
     private FrameLayout root;
     private float sx=1, sy=1;
     private int accent;
-    private Bitmap scenePhoto, sceneTinted;
-    private int sceneTintColor;
-    private static final int PICK_SCENE=301;
+    private Bitmap scenePhoto, carPhoto;
+    private static final int PICK_SCENE=301, PICK_CAR=302, MAP_PERMISSION=303;
+    private MapView mapView;
+    private MyLocationNewOverlay locationOverlay;
+    private GeoPoint mapCenter=new GeoPoint(24.0,45.0);
+    private double mapZoom=5.0;
+    private boolean resumed;
+    private boolean followLocation;
+    private TextView mapStatus;
     private TextView clock,date,track,artist,source,elapsed,total,play;
     private ImageView album;
     private SeekBar seek;
@@ -40,6 +52,8 @@ public class MainActivity extends Activity {
         prefs=getSharedPreferences("innova_layout",MODE_PRIVATE);
         accent=prefs.getInt("accent",0xff28ed70);
         loadScene();
+        followLocation=prefs.getBoolean("mapFollow",false);
+        setupMapConfig();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         root=new FrameLayout(this);
         root.setBackgroundColor(0xff020a0b);
@@ -48,9 +62,9 @@ public class MainActivity extends Activity {
             if(r-l!=or-ol || bot-t!=ob-ot) root.post(()->build());
         });
     }
-    @Override protected void onResume(){super.onResume();handler.removeCallbacks(refresh);handler.post(refresh);}
-    @Override protected void onPause(){handler.removeCallbacks(refresh);super.onPause();}
-    @Override protected void onDestroy(){handler.removeCallbacks(refresh);super.onDestroy();}
+    @Override protected void onResume(){super.onResume();resumed=true;if(mapView!=null){mapView.onResume();if(followLocation&&hasLocation())startLocation();}handler.removeCallbacks(refresh);handler.post(refresh);}
+    @Override protected void onPause(){resumed=false;if(locationOverlay!=null)locationOverlay.disableMyLocation();if(mapView!=null)mapView.onPause();handler.removeCallbacks(refresh);super.onPause();}
+    @Override protected void onDestroy(){handler.removeCallbacks(refresh);releaseMap();super.onDestroy();}
     private void add(FrameLayout parent,View v,int x,int y,int w,int h){
         FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(Math.max(1,Math.round(w*sx)),Math.max(1,Math.round(h*sy)));
         p.leftMargin=Math.round(x*sx);p.topMargin=Math.round(y*sy);
@@ -73,25 +87,35 @@ public class MainActivity extends Activity {
     }
     private void build(){
         if(root.getWidth()==0 || root.getHeight()==0)return;
+        releaseMap();
         sx=root.getWidth()/1280f;sy=root.getHeight()/720f;root.removeAllViews();
+        if(scenePhoto!=null){
+            ImageView wallpaper=new ImageView(this);wallpaper.setScaleType(ImageView.ScaleType.CENTER_CROP);wallpaper.setImageBitmap(scenePhoto);
+            add(root,wallpaper,0,0,1280,720);
+            View shade=new View(this);shade.setBackgroundColor(prefs.getInt("wallDim",100)<<24);add(root,shade,0,0,1280,720);
+        }
         add(root,new Scenery(this),0,0,1280,720);
         label(root,"⌂",24,4,55,47,35,Color.WHITE,true).setOnClickListener(v->update());
         label(root,"Innova TS18",86,4,240,47,21,0xffbdd0cf,false);
         label(root,"الواجهة الرئيسية",925,4,320,47,24,Color.WHITE,true);
         FrameLayout nav=box(30,82,565,370);
-        label(nav,"الملاحة  ◇",18,8,527,55,32,Color.WHITE,true);
-        add(nav,new NavArt(this),20,68,525,212);
-        label(nav,"اضغط لفتح تطبيق الخرائط",15,289,535,52,25,Color.WHITE,true);
-        nav.setOnClickListener(v->openChoice("nav","اختيار تطبيق الملاحة","com.google.android.apps.maps"));
-        nav.setOnLongClickListener(v->{pick("nav","اختيار تطبيق الملاحة",null);return true;});
-        if(scenePhoto!=null){
-            ImageView scene=new ImageView(this);
-            scene.setScaleType(ImageView.ScaleType.FIT_XY);
-            scene.setImageBitmap(themedScene());
-            add(root,scene,607,66,643,147);
+        label(nav,"الملاحة",18,4,527,45,29,Color.WHITE,true);
+        makeMap(nav);
+        control(nav,"موقعي",12,310,170,50,()->requestMapLocation());
+        control(nav,"فتح الملاحة",190,310,363,50,()->openChoice("nav","اختيار تطبيق الملاحة","com.google.android.apps.maps"));
+        FrameLayout car= new FrameLayout(this);
+        car.setClipChildren(true);add(root,car,930,66,320,147);
+        if(carPhoto!=null){
+            ImageView image=new ImageView(this);image.setImageBitmap(carPhoto);image.setScaleType(prefs.getBoolean("carFill",false)?ImageView.ScaleType.CENTER_CROP:ImageView.ScaleType.FIT_CENTER);
+            FrameLayout.LayoutParams cp=new FrameLayout.LayoutParams(-1,-1);car.addView(image,cp);
+            float scale=prefs.getInt("carSize",100)/100f;
+            image.setScaleX(scale);image.setScaleY(scale);
+            image.setTranslationX(prefs.getInt("carX",0)*sx);image.setTranslationY(prefs.getInt("carY",0)*sy);
         }else{
-            add(root,new CarArt(this),930,70,312,145);
+            label(car,"INNOVA",0,30,320,72,42,Color.WHITE,true);
+            label(car,"اضغط لاختيار صورة أو شعار",0,105,320,32,17,Color.WHITE,false);
         }
+        car.setOnClickListener(v->chooseImage(PICK_CAR));
         clock=label(root,"--:--",610,85,320,90,76,Color.WHITE,true);
         clock.setShadowLayer(5*sy,0,3*sy,0xff02090b);
         date=label(root,"",610,172,320,38,22,Color.WHITE,false);
@@ -153,60 +177,142 @@ public class MainActivity extends Activity {
         }
     }
     private void notice(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
+    private Bitmap loadPrivateImage(String name){
+        try(java.io.InputStream in=openFileInput(name)){return BitmapFactory.decodeStream(in);}catch(Exception e){return null;}
+    }
     private void loadScene(){
-        scenePhoto=null;sceneTinted=null;
-        try(java.io.InputStream in=openFileInput("innova_scene.jpg")){
-            scenePhoto=BitmapFactory.decodeStream(in);
-        }catch(Exception ignored){}
-        if(scenePhoto==null){
-            try(java.io.InputStream in=getAssets().open("innova_scene.jpg")){
-                scenePhoto=BitmapFactory.decodeStream(in);
-            }catch(Exception ignored){}
-        }
+        scenePhoto=loadPrivateImage("wallpaper.jpg");
+        carPhoto=loadPrivateImage("car.png");
     }
-    private Bitmap themedScene(){
-        if(scenePhoto==null)return null;
-        if(sceneTinted!=null&&sceneTintColor==accent)return sceneTinted;
-        int w=scenePhoto.getWidth(),h=scenePhoto.getHeight();
-        int[] px=new int[w*h];scenePhoto.getPixels(px,0,w,0,0,w,h);
-        float[] theme=new float[3],hsv=new float[3];Color.colorToHSV(accent,theme);
-        for(int y=0;y<h;y++)for(int x=0;x<w;x++){
-            boolean light=(x<w*0.18&&y<h*0.30)||(x>w*0.86&&y>h*0.65)||(x>w*0.20&&x<w*0.52&&y>h*0.85);
-            if(!light)continue;
-            int i=y*w+x,c=px[i],r=Color.red(c),g=Color.green(c),b=Color.blue(c);
-            if(g>95&&g>r*1.55f&&g>b*1.3f){
-                Color.colorToHSV(c,hsv);hsv[0]=theme[0];hsv[1]*=theme[1];px[i]=Color.HSVToColor(hsv);
-            }
-        }
-        sceneTinted=Bitmap.createBitmap(px,w,h,Bitmap.Config.ARGB_8888);sceneTintColor=accent;
-        return sceneTinted;
-    }
-    private void chooseScene(){
+    private void chooseImage(int request){
         try{
-            Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("image/*");i.addCategory(Intent.CATEGORY_OPENABLE);
-            startActivityForResult(i,PICK_SCENE);
+            Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.setType("image/*");i.addCategory(Intent.CATEGORY_OPENABLE);
+            startActivityForResult(i,request);
         }catch(Exception e){notice("اختيار الصور غير متاح");}
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
-        if(request!=PICK_SCENE||result!=RESULT_OK||data==null||data.getData()==null)return;
+        if((request!=PICK_SCENE&&request!=PICK_CAR)||result!=RESULT_OK||data==null||data.getData()==null)return;
         try{
             BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
             try(java.io.InputStream in=getContentResolver().openInputStream(data.getData())){BitmapFactory.decodeStream(in,null,bounds);}
             if(bounds.outWidth<=0||bounds.outHeight<=0)throw new java.io.IOException("Invalid image");
             BitmapFactory.Options o=new BitmapFactory.Options();o.inSampleSize=1;
-            while(Math.max(bounds.outWidth,bounds.outHeight)/o.inSampleSize>1600)o.inSampleSize*=2;
+            int max=request==PICK_CAR?1000:1920;
+            while(Math.max(bounds.outWidth,bounds.outHeight)/o.inSampleSize>max)o.inSampleSize*=2;
             Bitmap image;
             try(java.io.InputStream in=getContentResolver().openInputStream(data.getData())){image=BitmapFactory.decodeStream(in,null,o);}
             if(image==null)throw new java.io.IOException("Invalid image");
-            float ratio=643f/147f;
-            int w=image.getWidth(),h=image.getHeight();
-            if(w/(float)h>ratio){int nw=Math.max(1,Math.round(h*ratio));image=Bitmap.createBitmap(image,(w-nw)/2,0,nw,h);}
-            else {int nh=Math.max(1,Math.round(w/ratio));image=Bitmap.createBitmap(image,0,(h-nh)/2,w,nh);}
-            try(java.io.OutputStream out=openFileOutput("innova_scene.jpg",MODE_PRIVATE)){if(!image.compress(Bitmap.CompressFormat.JPEG,94,out))throw new java.io.IOException("Save failed");}
-            loadScene();build();notice("تم حفظ الخلفية");
+            String name=request==PICK_CAR?"car.png":"wallpaper.jpg";
+            android.util.AtomicFile file=new android.util.AtomicFile(new java.io.File(getFilesDir(),name));
+            java.io.FileOutputStream out=file.startWrite();
+            try{
+                if(!image.compress(request==PICK_CAR?Bitmap.CompressFormat.PNG:Bitmap.CompressFormat.JPEG,93,out))throw new java.io.IOException("Save failed");
+                file.finishWrite(out);
+            }catch(Exception e){file.failWrite(out);throw e;}
+            if(request==PICK_CAR)prefs.edit().putInt("carSize",100).putInt("carX",0).putInt("carY",0).apply();
+            loadScene();build();notice(request==PICK_CAR?"تم حفظ الصورة":"تم حفظ الخلفية");
         }catch(Exception e){notice("تعذر تحميل الصورة");}
     }
+    private void imageSlider(String title,String key,int min,int max,int initial){
+        LinearLayout ll=new LinearLayout(this);ll.setOrientation(1);ll.setPadding(24,16,24,16);
+        TextView value=new TextView(this);value.setTextColor(Color.WHITE);ll.addView(value);
+        SeekBar bar=new SeekBar(this);bar.setMax(max-min);bar.setProgress(prefs.getInt(key,initial)-min);
+        value.setText(String.valueOf(bar.getProgress()+min));ll.addView(bar);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar s,int p,boolean user){value.setText(String.valueOf(p+min));}
+            public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}
+        });
+        new AlertDialog.Builder(this).setTitle(title).setView(ll).setPositiveButton("حفظ",(d,w)->{prefs.edit().putInt(key,bar.getProgress()+min).apply();build();}).setNegativeButton("إلغاء",null).show();
+    }
+    private void visualMenu(){
+        String[] items={"اختيار خلفية","استعادة الخلفية الافتراضية","تعتيم الخلفية","اختيار صورة سيارة / شعار PNG","حذف صورة السيارة","حجم الصورة (%)","موضع الصورة أفقيًا","موضع الصورة رأسيًا","طريقة عرض الصورة: احتواء / ملء","إعادة ضبط حجم وموضع الصورة"};
+        new AlertDialog.Builder(this).setTitle("تخصيص المظهر").setItems(items,(d,w)->{switch(w){
+            case 0:chooseImage(PICK_SCENE);break;
+            case 1:deleteFile("wallpaper.jpg");loadScene();build();break;
+            case 2:imageSlider("تعتيم الخلفية","wallDim",0,210,100);break;
+            case 3:chooseImage(PICK_CAR);break;
+            case 4:deleteFile("car.png");loadScene();build();break;
+            case 5:imageSlider("حجم الصورة (%)","carSize",45,150,100);break;
+            case 6:imageSlider("موضع الصورة أفقيًا","carX",-60,60,0);break;
+            case 7:imageSlider("موضع الصورة رأسيًا","carY",-30,30,0);break;
+            case 8:new AlertDialog.Builder(this).setTitle("طريقة العرض").setSingleChoiceItems(new String[]{"احتواء الصورة بالكامل","ملء الإطار مع القص"},prefs.getBoolean("carFill",false)?1:0,(dialog,which)->{prefs.edit().putBoolean("carFill",which==1).apply();dialog.dismiss();build();}).setNegativeButton("إلغاء",null).show();break;
+            case 9:prefs.edit().putInt("carSize",100).putInt("carX",0).putInt("carY",0).putBoolean("carFill",false).apply();build();break;
+        }}).setNegativeButton("إغلاق",null).show();
+    }
+    private void setupMapConfig(){
+        java.io.File base=new java.io.File(getCacheDir(),"osm");
+        java.io.File tiles=new java.io.File(base,"tiles");tiles.mkdirs();
+        Configuration.getInstance().setOsmdroidBasePath(base);
+        Configuration.getInstance().setOsmdroidTileCache(tiles);
+        Configuration.getInstance().setUserAgentValue("InnovaTS18Launcher/0.3 (https://github.com/aradee3-commits/Innova-TS18-Launcher)");
+        Configuration.getInstance().setTileFileSystemCacheMaxBytes(100L*1024*1024);
+        Configuration.getInstance().setTileFileSystemCacheTrimBytes(80L*1024*1024);
+    }
+    private void makeMap(FrameLayout nav){
+        try{
+            mapView=new MapView(this);
+            mapView.setTileSource(new XYTileSource("OSMStandard",0,19,256,".png",new String[]{"https://tile.openstreetmap.org/"},"© OpenStreetMap contributors"));
+            mapView.setMultiTouchControls(true);
+            mapView.setMinZoomLevel(3.0);mapView.setMaxZoomLevel(19.0);
+            mapView.getController().setZoom(mapZoom);
+            mapView.getController().setCenter(mapCenter);
+            add(nav,mapView,12,52,541,230);
+            mapStatus=label(nav,"© OpenStreetMap contributors",12,282,541,26,16,Color.WHITE,false);
+            mapStatus.setContentDescription("حقوق الخريطة OpenStreetMap");
+            mapStatus.setOnClickListener(v->{try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://www.openstreetmap.org/copyright")));}catch(Exception e){}});
+            GpsMyLocationProvider gps=new GpsMyLocationProvider(this);
+            gps.addLocationSource(android.location.LocationManager.NETWORK_PROVIDER);
+            locationOverlay=new MyLocationNewOverlay(gps,mapView);
+            mapView.getOverlays().add(locationOverlay);
+            if(resumed){mapView.onResume();if(followLocation&&hasLocation())startLocation();}
+        }catch(Exception e){
+            releaseMap();
+            label(nav,"الخريطة غير متاحة على هذا النظام",12,90,541,90,23,Color.WHITE,true);
+            label(nav,"استخدم زر فتح الملاحة",12,188,541,75,21,Color.WHITE,false);
+        }
+    }
+    private void releaseMap(){
+        if(mapView!=null){
+            try{
+                org.osmdroid.api.IGeoPoint center=mapView.getMapCenter();
+                if(center!=null)mapCenter=new GeoPoint(center.getLatitude(),center.getLongitude());
+                mapZoom=mapView.getZoomLevelDouble();
+                if(locationOverlay!=null)locationOverlay.disableMyLocation();
+                mapView.onPause();mapView.onDetach();
+            }catch(Exception ignored){}
+        }
+        mapView=null;locationOverlay=null;mapStatus=null;
+    }
+    private boolean hasLocation(){
+        return checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED||
+               checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED;
+    }
+    private void requestMapLocation(){
+        if(mapView==null){notice("الخريطة غير متاحة");return;}
+        if(!hasLocation()){
+            new AlertDialog.Builder(this).setTitle("عرض موقعك على الخريطة")
+            .setMessage("يستخدم التطبيق الموقع أثناء ظهور الواجهة فقط. يطلب خريطة المنطقة من OpenStreetMap عبر الإنترنت. يمكنك رفض الإذن واستخدام الخريطة دون موقعك.")
+            .setPositiveButton("متابعة",(d,w)->requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION,android.Manifest.permission.ACCESS_COARSE_LOCATION},MAP_PERMISSION))
+            .setNegativeButton("إلغاء",null).show();return;
+        }
+        followLocation=true;prefs.edit().putBoolean("mapFollow",true).apply();startLocation();
+    }
+    private void startLocation(){
+        if(locationOverlay==null||!hasLocation()||!resumed)return;
+        try{
+            if(locationOverlay.enableMyLocation()){
+                locationOverlay.enableFollowLocation();
+                if(mapView.getZoomLevelDouble()<14)mapView.getController().setZoom(15.0);
+            }else notice("تحقق من تشغيل الموقع GPS");
+        }catch(Exception e){notice("تعذر الحصول على الموقع");}
+    }
+    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){
+        super.onRequestPermissionsResult(request,permissions,grants);
+        if(request==MAP_PERMISSION){if(hasLocation()){followLocation=true;prefs.edit().putBoolean("mapFollow",true).apply();startLocation();}else notice("يمكن استخدام الخريطة دون إذن الموقع");}
+    }
+    private void stopLocation(){followLocation=false;prefs.edit().putBoolean("mapFollow",false).apply();if(locationOverlay!=null){locationOverlay.disableFollowLocation();locationOverlay.disableMyLocation();}}
     private void setAccent(int c){accent=c;prefs.edit().putInt("accent",c).apply();build();}
     private void customColor(){
         LinearLayout ll=new LinearLayout(this);ll.setOrientation(1);ll.setPadding(24,20,24,20);
@@ -238,8 +344,8 @@ public class MainActivity extends Activity {
         }).setNegativeButton("إلغاء",null).show();
     }
     private void openSettings(String action){try{startActivity(new Intent(action));}catch(Exception e){notice("الخيار غير متاح على هذا النظام");}}
-    private void settingsMenu(){String[] options={"إعدادات أندرويد","تغيير الواجهة الافتراضية","إذن التحكم بالموسيقى (الوصول للإشعارات)","اختيار تطبيق الملاحة","اختيار تطبيق الهاتف","ترتيب التطبيقات المفضلة","اختيار لون مخصص","اختيار صورة الخلفية","استعادة الخلفية الأصلية"};
-        new AlertDialog.Builder(this).setTitle("الإعدادات").setItems(options,(d,w)->{switch(w){case 0:openSettings(Settings.ACTION_SETTINGS);break;case 1:openSettings(Settings.ACTION_HOME_SETTINGS);break;case 2:openSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);break;case 3:pick("nav","اختيار الملاحة",null);break;case 4:pick("phone","اختيار الهاتف",null);break;case 5:reorder();break;case 6:customColor();break;case 7:chooseScene();break;case 8:deleteFile("innova_scene.jpg");loadScene();build();break;}}).setNegativeButton("إغلاق",null).show();}
+    private void settingsMenu(){String[] options={"إعدادات أندرويد","تغيير الواجهة الافتراضية","إذن التحكم بالموسيقى (الوصول للإشعارات)","اختيار تطبيق الملاحة","اختيار تطبيق الهاتف","ترتيب التطبيقات المفضلة","اختيار لون مخصص","تخصيص الخلفية والسيارة","إيقاف تتبع الموقع"};
+        new AlertDialog.Builder(this).setTitle("الإعدادات").setItems(options,(d,w)->{switch(w){case 0:openSettings(Settings.ACTION_SETTINGS);break;case 1:openSettings(Settings.ACTION_HOME_SETTINGS);break;case 2:openSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);break;case 3:pick("nav","اختيار الملاحة",null);break;case 4:pick("phone","اختيار الهاتف",null);break;case 5:reorder();break;case 6:customColor();break;case 7:visualMenu();break;case 8:stopLocation();break;}}).setNegativeButton("إغلاق",null).show();}
     private void reorder(){String[] n=new String[4];for(int i=0;i<4;i++)n[i]=appLabel(prefs.getString("slot"+i,defaultApps[i]),defaultLabels[i]);new AlertDialog.Builder(this).setTitle("اختر الخانة الأولى").setItems(n,(d,a)->new AlertDialog.Builder(this).setTitle("تبديلها مع").setItems(n,(d2,b)->{String p=prefs.getString("slot"+a,defaultApps[a]),q=prefs.getString("slot"+b,defaultApps[b]);prefs.edit().putString("slot"+a,q).putString("slot"+b,p).apply();build();}).show()).show();}
     private MediaController current(){
         String selected=prefs.getString("music","");
@@ -284,23 +390,8 @@ public class MainActivity extends Activity {
     }
     private class Scenery extends View {
         Paint p=new Paint(3);Scenery(Context c){super(c);}
-        protected void onDraw(Canvas c){c.save();c.scale(getWidth()/1280f,getHeight()/720f);p.setShader(new LinearGradient(0,0,0,240,new int[]{0xff051115,0xff19333c,0xff0a1518},null,Shader.TileMode.CLAMP));c.drawRect(0,0,1280,240,p);p.setShader(null);
-        Path m=new Path();m.moveTo(0,176);m.lineTo(175,87);m.lineTo(350,147);m.lineTo(620,53);m.lineTo(760,128);m.lineTo(920,91);m.lineTo(1280,170);m.lineTo(1280,240);m.lineTo(0,240);m.close();p.setColor(0xff0d242b);c.drawPath(m,p);
+        protected void onDraw(Canvas c){c.save();c.scale(getWidth()/1280f,getHeight()/720f);if(scenePhoto==null){p.setShader(new LinearGradient(0,0,0,240,new int[]{0xff051115,0xff19333c,0xff0a1518},null,Shader.TileMode.CLAMP));c.drawRect(0,0,1280,240,p);p.setShader(null);
+        Path m=new Path();m.moveTo(0,176);m.lineTo(175,87);m.lineTo(350,147);m.lineTo(620,53);m.lineTo(760,128);m.lineTo(920,91);m.lineTo(1280,170);m.lineTo(1280,240);m.lineTo(0,240);m.close();p.setColor(0xff0d242b);c.drawPath(m,p);}
         p.setStyle(Paint.Style.STROKE);p.setColor(accent);p.setStrokeWidth(3);p.setShadowLayer(12,0,0,accent);Path line=new Path();line.moveTo(0,78);line.cubicTo(300,12,510,87,720,65);line.cubicTo(940,40,1140,90,1280,52);c.drawPath(line,p);line.reset();line.moveTo(0,595);line.cubicTo(320,650,920,590,1280,603);c.drawPath(line,p);p.clearShadowLayer();p.setStyle(Paint.Style.FILL);c.restore();}
-    }
-    private class NavArt extends View{
-        Paint p=new Paint(3);NavArt(Context c){super(c);}
-        protected void onDraw(Canvas c){c.save();c.scale(getWidth()/525f,getHeight()/212f);p.setColor(0xff16323a);p.setStrokeWidth(2);for(int i=0;i<6;i++)c.drawLine(0,i*39,525,i*39,p);for(int i=-6;i<9;i++)c.drawLine(262+i*55,0,262+i*110,212,p);
-        p.setColor(0xff2c6472);p.setStyle(Paint.Style.FILL);Path a=new Path();a.moveTo(262,32);a.lineTo(310,162);a.lineTo(262,137);a.lineTo(214,162);a.close();c.drawPath(a,p);p.setStyle(Paint.Style.STROKE);p.setColor(accent);p.setStrokeWidth(4);c.drawPath(a,p);p.setStyle(Paint.Style.FILL);c.restore();}
-    }
-    private class CarArt extends View{
-        Paint p=new Paint(3);CarArt(Context c){super(c);}
-        protected void onDraw(Canvas c){c.save();c.scale(getWidth()/312f,getHeight()/145f);p.setColor(0xff071113);c.drawOval(18,107,299,140,p);
-        Path body=new Path();body.moveTo(12,89);body.quadTo(17,69,52,65);body.lineTo(95,22);body.quadTo(105,14,122,14);body.lineTo(227,16);body.quadTo(254,21,269,53);body.lineTo(296,74);body.lineTo(300,111);body.lineTo(14,111);body.close();
-        p.setShader(new LinearGradient(0,15,0,114,new int[]{0xfff1f3f5,0xffb0bbc4,0xff53616a},null,Shader.TileMode.CLAMP));c.drawPath(body,p);p.setShader(null);
-        p.setColor(0xff16303a);Path window=new Path();window.moveTo(65,64);window.lineTo(104,27);window.lineTo(141,27);window.lineTo(139,64);window.close();c.drawPath(window,p);c.drawRoundRect(150,27,209,65,4,4,p);Path back=new Path();back.moveTo(219,27);back.lineTo(243,31);back.lineTo(263,64);back.lineTo(219,64);back.close();c.drawPath(back,p);
-        p.setColor(0xff20282b);c.drawRoundRect(14,84,51,103,4,4,p);p.setColor(0xffd8f6ff);c.drawRoundRect(17,73,57,83,4,4,p);
-        for(int x:new int[]{69,246}){p.setColor(0xff070a0d);c.drawCircle(x,110,23,p);p.setColor(0xffa7b4bc);c.drawCircle(x,110,15,p);p.setColor(0xff46545e);c.drawCircle(x,110,8,p);}
-        c.restore();}
     }
 }
