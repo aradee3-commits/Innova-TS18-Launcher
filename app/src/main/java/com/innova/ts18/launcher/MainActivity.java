@@ -29,7 +29,8 @@ public class MainActivity extends Activity {
     private float sx=1, sy=1;
     private int accent;
     private Bitmap scenePhoto, carPhoto;
-    private static final int PICK_SCENE=301, PICK_CAR=302, MAP_PERMISSION=303;
+    private static final int PICK_SCENE=301, PICK_CAR=302, MAP_PERMISSION=303, IMAGE_PERMISSION=304;
+    private int pendingImageRequest=PICK_CAR;
     private MapView mapView;
     private MyLocationNewOverlay locationOverlay;
     private GeoPoint mapCenter=new GeoPoint(24.0,45.0);
@@ -49,6 +50,7 @@ public class MainActivity extends Activity {
     private final Runnable refresh=new Runnable(){public void run(){update();handler.postDelayed(this,1000);}};
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
+        if(b!=null)pendingImageRequest=b.getInt("pendingImageRequest",PICK_CAR);
         prefs=getSharedPreferences("innova_layout",MODE_PRIVATE);
         accent=prefs.getInt("accent",0xff28ed70);
         loadScene();
@@ -184,25 +186,84 @@ public class MainActivity extends Activity {
         scenePhoto=loadPrivateImage("wallpaper.jpg");
         carPhoto=loadPrivateImage("car.png");
     }
+    @Override protected void onSaveInstanceState(Bundle out){
+        super.onSaveInstanceState(out);
+        out.putInt("pendingImageRequest",pendingImageRequest);
+    }
     private void chooseImage(int request){
+        pendingImageRequest=request;
+        String[] options={"اختيار من الملفات","اختيار من المعرض","معرض الصور الداخلي (بدون مدير ملفات)"};
+        new AlertDialog.Builder(this).setTitle(request==PICK_CAR?"اختيار سيارة أو شعار":"اختيار الخلفية")
+            .setItems(options,(d,w)->{
+                if(w==2){localGallery(request);return;}
+                if(w==0){
+                    if(openPicker(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE),request))return;
+                    if(openPicker(new Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE),request))return;
+                }else{
+                    if(Build.VERSION.SDK_INT>=33&&openPicker(new Intent("android.provider.action.PICK_IMAGES").setType("image/*"),request))return;
+                    if(openPicker(new Intent(Intent.ACTION_PICK,android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI).setType("image/*"),request))return;
+                    if(openPicker(new Intent(Intent.ACTION_GET_CONTENT).setType("image/*"),request))return;
+                }
+                localGallery(request);
+            }).setNegativeButton("إلغاء",null).show();
+    }
+    private boolean openPicker(Intent intent,int request){
         try{
-            Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            i.setType("image/*");i.addCategory(Intent.CATEGORY_OPENABLE);
-            startActivityForResult(i,request);
-        }catch(Exception e){notice("اختيار الصور غير متاح");}
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(intent,request);
+            return true;
+        }catch(Exception e){return false;}
+    }
+    private void localGallery(int request){
+        pendingImageRequest=request;
+        if(checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)!=PackageManager.PERMISSION_GRANTED){
+            new AlertDialog.Builder(this).setTitle("قراءة الصور من الجهاز")
+            .setMessage("يحتاج المعرض الداخلي إلى إذن قراءة الصور لاختيار الخلفية أو الشعار. لا تُرسل الصور إلى الإنترنت.")
+            .setPositiveButton("متابعة",(d,w)->requestPermissions(new String[]{android.Manifest.permission.READ_EXTERNAL_STORAGE},IMAGE_PERMISSION))
+            .setNegativeButton("إلغاء",null).show();
+            return;
+        }
+        showLocalGallery(request);
+    }
+    private void showLocalGallery(int request){
+        final android.net.Uri collection=android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+        final String idColumn=android.provider.MediaStore.Images.Media._ID;
+        final String nameColumn=android.provider.MediaStore.Images.Media.DISPLAY_NAME;
+        final ArrayList<android.net.Uri> uris=new ArrayList<>();
+        final ArrayList<String> names=new ArrayList<>();
+        try(android.database.Cursor c=getContentResolver().query(collection,new String[]{idColumn,nameColumn},null,null,android.provider.MediaStore.Images.Media.DATE_ADDED+" DESC")){
+            if(c!=null)while(c.moveToNext()&&uris.size()<500){
+                uris.add(ContentUris.withAppendedId(collection,c.getLong(0)));
+                String name=c.getString(1);names.add(name==null?"صورة "+uris.size():name);
+            }
+        }catch(Exception e){notice("تعذر قراءة معرض الصور");return;}
+        if(uris.isEmpty()){
+            new AlertDialog.Builder(this).setTitle("لم يتم العثور على صور")
+            .setMessage("انسخ الصورة من الفلاشة إلى مجلد Pictures أو DCIM في ذاكرة الشاشة عبر مدير الملفات، ثم افتح المعرض الداخلي مرة أخرى. قد تحتاج إلى انتظار فهرسة الصورة.")
+            .setPositiveButton("موافق",null).show();return;
+        }
+        new AlertDialog.Builder(this).setTitle("صور الجهاز")
+            .setItems(names.toArray(new String[0]),(d,w)->importImage(request,uris.get(w)))
+            .setNegativeButton("إلغاء",null).show();
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
-        if((request!=PICK_SCENE&&request!=PICK_CAR)||result!=RESULT_OK||data==null||data.getData()==null)return;
+        if((request!=PICK_SCENE&&request!=PICK_CAR)||result!=RESULT_OK||data==null)return;
+        android.net.Uri uri=data.getData();
+        if(uri==null&&data.getClipData()!=null&&data.getClipData().getItemCount()>0)uri=data.getClipData().getItemAt(0).getUri();
+        if(uri==null){notice("لم يرجع مدير الملفات صورة");return;}
+        importImage(request,uri);
+    }
+    private void importImage(int request,android.net.Uri uri){
         try{
             BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
-            try(java.io.InputStream in=getContentResolver().openInputStream(data.getData())){BitmapFactory.decodeStream(in,null,bounds);}
+            try(java.io.InputStream in=getContentResolver().openInputStream(uri)){BitmapFactory.decodeStream(in,null,bounds);}
             if(bounds.outWidth<=0||bounds.outHeight<=0)throw new java.io.IOException("Invalid image");
             BitmapFactory.Options o=new BitmapFactory.Options();o.inSampleSize=1;
             int max=request==PICK_CAR?1000:1920;
             while(Math.max(bounds.outWidth,bounds.outHeight)/o.inSampleSize>max)o.inSampleSize*=2;
             Bitmap image;
-            try(java.io.InputStream in=getContentResolver().openInputStream(data.getData())){image=BitmapFactory.decodeStream(in,null,o);}
+            try(java.io.InputStream in=getContentResolver().openInputStream(uri)){image=BitmapFactory.decodeStream(in,null,o);}
             if(image==null)throw new java.io.IOException("Invalid image");
             String name=request==PICK_CAR?"car.png":"wallpaper.jpg";
             android.util.AtomicFile file=new android.util.AtomicFile(new java.io.File(getFilesDir(),name));
@@ -310,6 +371,11 @@ public class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){
         super.onRequestPermissionsResult(request,permissions,grants);
+        if(request==IMAGE_PERMISSION){
+            if(checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)==PackageManager.PERMISSION_GRANTED)showLocalGallery(pendingImageRequest);
+            else notice("لم يتم السماح بقراءة الصور؛ جرّب الاختيار من الملفات");
+            return;
+        }
         if(request==MAP_PERMISSION){if(hasLocation()){followLocation=true;prefs.edit().putBoolean("mapFollow",true).apply();startLocation();}else notice("يمكن استخدام الخريطة دون إذن الموقع");}
     }
     private void stopLocation(){followLocation=false;prefs.edit().putBoolean("mapFollow",false).apply();if(locationOverlay!=null){locationOverlay.disableFollowLocation();locationOverlay.disableMyLocation();}}

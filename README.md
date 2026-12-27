@@ -1,6 +1,6 @@
 # Innova TS18 Launcher
 
-نسخة تجريبية (0.3.0)، واجهة أندرويد عربية أفقية لشاشة 1280×720. التصميم البرمجي مستوحى من التصميم المعتمد وليس نسخة مطابقة للصورة.
+نسخة تجريبية (0.3.1)، واجهة أندرويد عربية أفقية لشاشة 1280×720. التصميم البرمجي مستوحى من التصميم المعتمد وليس نسخة مطابقة للصورة.
 
 - يدعم اختيار Launcher كواجهة Home من إعدادات Android، دون روت أو تغيير النظام.
 - لون قابل للتغيير RGB مع حفظ الاختيار؛ أربع خانات تطبيقات قابلة للتخصيص بالضغط المطول والتبديل من الإعدادات.
@@ -19,3 +19,6 @@ No physical TS18 device testing has been performed. Android version shown by the
 
 ## Map privacy and limitations
 Map display uses osmdroid 6.1.20 (archived upstream) with standard OpenStreetMap tiles, local cache and attribution. Tile requests expose the viewed region and IP to the tile service. Location is optional, foreground only, and can be disabled from settings. No bulk downloads, route calculation, or guaranteed availability. See https://operations.osmfoundation.org/policies/tiles/. Existing v0.2 panoramic images are not automatically imported because they can already include the car.
+
+## Image picker fallback (0.3.1)
+Files, gallery and an optional permission-based local MediaStore image picker are offered separately. The internal gallery lists up to 500 indexed images and does not require a separate document picker. If USB media is not indexed, copy the image into the device Pictures/DCIM folder with its file manager. Direct USB access is device-dependent. Target SDK remains 32 so the optional legacy read-media permission applies to the supported firmware. Imported images remain local and PNG transparency is preserved.
