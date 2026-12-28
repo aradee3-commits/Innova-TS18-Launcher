@@ -1,6 +1,9 @@
-# Innova TS18 Launcher v0.5.1
+# Innova TS18 Launcher v0.6.0
 Full-height left map, neon glass panels, left-side settings, three compact shortcuts on right (all apps and two favorites), clock, Toyota badge, music, and Android Auto app shortcut. Accent color is configurable from settings only. Image import and local persistence remain supported; bundled assets named default_wallpaper.jpg and default_toyota.png override procedural defaults when present.
 Embedded map is OpenStreetMap via osmdroid 6.1.20, with attribution, foreground optional location, internet tile requests and cache. Balady+ opens as a separate installed app (both known package IDs supported); its internal map and route are not embedded. No Google Cloud billing or API key. See https://operations.osmfoundation.org/policies/tiles/. Tile service receives IP and viewed area. No speed or vehicle sensor values are simulated.
 Build via Actions → Build Android APK → Artifacts. Debug APK signing may differ across builds. Test while parked with owner's approval and qualified installer, check factory functions and restore factory Home if necessary. No root or firmware modifications. This version has not been physically tested.
 
 V0.5.1 resets Paint opacity before gradients, uses opaque dark glass fill, layered highlights, accent-colored ribbons and a circular play control. Visual fidelity remains unverified on the physical screen.
+
+## PNG skin
+V0.6.0 loads `app/src/main/assets/neon_overlay.png` (1280x720 RGBA). The live map is below the transparent window; clock, media, logo, and app controls are independent views above the skin. The green/cyan pixels are hue shifted to the selected accent while preserving luminance (HSV value), alpha, and low-saturation highlights. Other photos, map and icons are not tinted. If the PNG is absent, an older programmatic panel fallback is used. Upload the exact supplied PNG to enable the new skin. Physical rendering has not been verified.

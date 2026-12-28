@@ -28,7 +28,9 @@ public class MainActivity extends Activity {
     private FrameLayout root;
     private float sx=1, sy=1;
     private int accent;
-    private Bitmap scenePhoto, carPhoto;
+    private Bitmap scenePhoto, carPhoto, skinOriginal, skinTinted;
+    private int skinTintAccent;
+    private boolean skinReady;
     private static final int PICK_SCENE=301, PICK_CAR=302, MAP_PERMISSION=303, IMAGE_PERMISSION=304;
     private int pendingImageRequest=PICK_CAR;
     private MapView mapView;
@@ -54,6 +56,7 @@ public class MainActivity extends Activity {
         prefs=getSharedPreferences("innova_layout",MODE_PRIVATE);
         accent=prefs.getInt("accent",0xff28ed70);
         loadScene();
+        loadSkin();
         followLocation=prefs.getBoolean("mapFollow",false);
         setupMapConfig();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
@@ -150,7 +153,7 @@ public class MainActivity extends Activity {
         TextView v=label(f,title,x,y,w,h,32,Color.WHITE,true);v.setOnClickListener(z->action.run());return v;
     }
     private int blend(int a,int b,float f){return Color.rgb((int)(Color.red(a)*(1-f)+Color.red(b)*f),(int)(Color.green(a)*(1-f)+Color.green(b)*f),(int)(Color.blue(a)*(1-f)+Color.blue(b)*f));}
-    private FrameLayout box(int x,int y,int w,int h){FrameLayout f=new FrameLayout(this);f.setBackground(panel(true));add(root,f,x,y,w,h);return f;}
+    private FrameLayout box(int x,int y,int w,int h){FrameLayout f=new FrameLayout(this);if(!skinReady)f.setBackground(panel(true));add(root,f,x,y,w,h);return f;}
     private TextView label(FrameLayout f,String value,int x,int y,int w,int h,float size,int color,boolean bold){
         TextView v=new TextView(this);v.setText(value);v.setTextColor(color);v.setGravity(Gravity.CENTER);
         v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,size*sy);v.setMaxLines(1);v.setEllipsize(TextUtils.TruncateAt.END);
@@ -168,23 +171,36 @@ public class MainActivity extends Activity {
             add(root,wallpaper,0,0,1280,720);
             View shade=new View(this);shade.setBackgroundColor(prefs.getInt("wallDim",65)<<24);add(root,shade,0,0,1280,720);
         }
-        add(root,new Scenery(this),0,0,1280,720);
+        skinReady=skinOriginal!=null;
+        if(!skinReady)add(root,new Scenery(this),0,0,1280,720);
+        if(skinReady){
+            // Live map is under the decorative PNG; the transparent opening reveals it.
+            FrameLayout mapHost=new FrameLayout(this);
+            add(root,mapHost,79,67,568,582);
+            makeMap(mapHost);
+            ImageView skin=new ImageView(this);
+            skin.setScaleType(ImageView.ScaleType.FIT_XY);
+            skin.setImageBitmap(skinForAccent());
+            skin.setClickable(false);skin.setFocusable(false);
+            skin.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            add(root,skin,0,0,1280,720);
+        }
         label(root,"⌂",18,4,48,44,32,Color.WHITE,true).setOnClickListener(v->update());
         label(root,"Innova TS18",75,4,220,44,22,Color.WHITE,true);
         label(root,"الواجهة الرئيسية",1015,4,240,44,21,Color.WHITE,true);
-        FrameLayout rail=box(9,67,66,627);
-        control(rail,"▦",5,22,56,60,()->pick(null,"التطبيقات المثبتة",null)).setContentDescription("التطبيقات");
-        control(rail,"◇",5,105,56,60,()->openBalady()).setContentDescription("فتح الملاحة");
-        control(rail,"♫",5,188,56,60,()->musicChoice()).setContentDescription("الموسيقى");
-        control(rail,"▣",5,271,56,60,()->openProjection()).setContentDescription("ربط الجوال");
-        control(rail,"⚙",5,510,56,66,()->settingsMenu()).setContentDescription("الإعدادات");
-        FrameLayout nav=box(79,67,548,627);
-        label(nav,"الملاحة",18,10,512,42,31,Color.WHITE,true);
-        makeMap(nav);
-        control(nav,"موقعي",14,565,164,49,()->requestMapLocation());
-        TextView balady=control(nav,"فتح بلدي+",186,565,348,49,()->openBalady());
+        FrameLayout rail=box(9,80,72,566);
+        railButton(rail,"▦",8,60,56,60,()->pick(null,"التطبيقات المثبتة",null)).setContentDescription("التطبيقات");
+        railButton(rail,"◇",8,144,56,60,()->openBalady()).setContentDescription("فتح الملاحة");
+        railButton(rail,"♫",8,228,56,60,()->musicChoice()).setContentDescription("الموسيقى");
+        railButton(rail,"▣",8,312,56,60,()->openProjection()).setContentDescription("ربط الجوال");
+        railButton(rail,"⚙",8,455,56,66,()->settingsMenu()).setContentDescription("الإعدادات");
+        FrameLayout nav=box(79,67,568,582);
+        label(nav,"الملاحة   ◇",30,29,508,53,34,Color.WHITE,true);
+        if(!skinReady)makeMap(nav);
+        control(nav,"موقعي",27,516,160,43,()->requestMapLocation());
+        TextView balady=control(nav,"فتح بلدي+",196,516,338,43,()->openBalady());
         balady.setOnLongClickListener(v->{pick("nav","اختيار تطبيق الملاحة",null);return true;});
-        FrameLayout car=box(974,67,282,169);
+        FrameLayout car=box(929,80,339,169);
         car.setClipChildren(true);
         if(carPhoto!=null){
             ImageView image=new ImageView(this);image.setImageBitmap(carPhoto);image.setScaleType(prefs.getBoolean("carFill",false)?ImageView.ScaleType.CENTER_CROP:ImageView.ScaleType.FIT_CENTER);
@@ -193,55 +209,55 @@ public class MainActivity extends Activity {
             image.setScaleX(scale);image.setScaleY(scale);
             image.setTranslationX(prefs.getInt("carX",0)*sx);image.setTranslationY(prefs.getInt("carY",0)*sy);
         }else{
-            add(car,new ToyotaBadge(this),14,10,254,149);
+            add(car,new ToyotaBadge(this),46,10,254,149);
         }
         car.setOnClickListener(v->chooseImage(PICK_CAR));
-        clock=label(root,"--:--",634,76,336,102,85,Color.WHITE,true);
+        clock=label(root,"--:--",653,76,274,103,84,Color.WHITE,true);
         clock.setShadowLayer(5*sy,0,3*sy,0xff02090b);
-        date=label(root,"",634,177,336,44,23,Color.WHITE,false);
+        date=label(root,"",652,179,274,44,22,Color.WHITE,false);
         date.setShadowLayer(4*sy,0,2*sy,0xff02090b);
-        FrameLayout music=box(635,254,438,250);
-        album=new ImageView(this);album.setScaleType(ImageView.ScaleType.CENTER_CROP);add(music,album,14,13,62,62);
-        source=label(music,"الموسيقى ▾",82,8,338,37,27,Color.WHITE,true);
+        FrameLayout music=box(651,261,400,230);
+        album=new ImageView(this);album.setScaleType(ImageView.ScaleType.CENTER_CROP);add(music,album,20,19,66,66);
+        source=label(music,"الموسيقى ▾",92,12,287,38,27,Color.WHITE,true);
         source.setOnClickListener(v->musicChoice());
         album.setOnClickListener(v->musicChoice());
-        track=label(music,"اختر منصة الموسيقى",82,42,338,31,20,Color.WHITE,false);
-        artist=label(music,"",82,72,338,26,17,0xffb3cccc,false);
+        track=label(music,"اختر منصة الموسيقى",92,49,287,30,20,Color.WHITE,false);
+        artist=label(music,"",92,79,287,25,17,0xffd7ece1,false);
         track.setOnClickListener(v->musicChoice());
-        elapsed=label(music,"--:--",10,105,56,31,17,Color.WHITE,false);
-        total=label(music,"--:--",370,105,59,31,17,Color.WHITE,false);
+        elapsed=label(music,"--:--",13,108,51,30,16,Color.WHITE,false);
+        total=label(music,"--:--",337,108,51,30,16,Color.WHITE,false);
         seek=new SeekBar(this);seek.setMax(1000);
         seek.setProgressTintList(android.content.res.ColorStateList.valueOf(accent));seek.setThumbTintList(android.content.res.ColorStateList.valueOf(accent));
-        add(music,seek,65,105,306,31);
+        add(music,seek,64,108,273,30);
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onProgressChanged(SeekBar s,int p,boolean user){}
             public void onStartTrackingTouch(SeekBar s){dragging=true;}
             public void onStopTrackingTouch(SeekBar s){dragging=false;MediaController c=current();long d=duration(c);if(c!=null&&d>0&&supports(c,PlaybackState.ACTION_SEEK_TO))c.getTransportControls().seekTo(d*s.getProgress()/1000L);else notice("المنصة لا تدعم تغيير الموضع");}
         });
-        musicButton(music,"−15",14,166,76,66,()->transport(0));
-        musicButton(music,"|◀",96,166,76,66,()->transport(1));
-        play=musicButton(music,"▶",178,161,82,76,()->transport(2));play.setBackground(playRing());
-        musicButton(music,"▶|",266,166,76,66,()->transport(3));
-        musicButton(music,"+15",348,166,76,66,()->transport(4));
-        FrameLayout phone=box(1080,254,176,250);
+        musicButton(music,"−15",16,151,65,65,()->transport(0));
+        musicButton(music,"|◀",88,151,65,65,()->transport(1));
+        play=musicButton(music,"▶",161,145,78,76,()->transport(2));play.setBackground(playRing());
+        musicButton(music,"▶|",247,151,65,65,()->transport(3));
+        musicButton(music,"+15",319,151,65,65,()->transport(4));
+        FrameLayout phone=box(1058,261,210,230);
         String projection=prefs.getString("projection","");
         Drawable projectionIcon=appIcon(projection);
-        if(projectionIcon!=null){ImageView iv=new ImageView(this);iv.setImageDrawable(projectionIcon);iv.setScaleType(ImageView.ScaleType.FIT_CENTER);add(phone,iv,51,35,74,74);}
-        else add(phone,new ProjectionBadge(this),40,27,96,96);
-        label(phone,"Android Auto",8,125,160,40,20,Color.WHITE,true);
-        label(phone,appLabel(projection,"ربط الجوال"),8,167,160,43,20,0xffd8eee3,false);
+        if(projectionIcon!=null){ImageView iv=new ImageView(this);iv.setImageDrawable(projectionIcon);iv.setScaleType(ImageView.ScaleType.FIT_CENTER);add(phone,iv,67,30,76,76);}
+        else add(phone,new ProjectionBadge(this),57,21,96,96);
+        label(phone,"Android Auto",12,115,186,40,23,Color.WHITE,true);
+        label(phone,appLabel(projection,"ربط الجوال"),12,155,186,38,20,0xffd8eee3,false);
         phone.setOnClickListener(v->openProjection());
         phone.setOnLongClickListener(v->{pick("projection","اختيار تطبيق ربط الهاتف",null);return true;});
-        dock(641,1,"التطبيقات","▦",null);
-        for(int i=0;i<2;i++)dock(848+204*i,i+2,defaultLabels[i],defaultSymbols[i],prefs.getString("slot"+i,defaultApps[i]));
+        dock(660,1,"التطبيقات","▦",null);
+        for(int i=0;i<2;i++)dock(861+201*i,i+2,defaultLabels[i],defaultSymbols[i],prefs.getString("slot"+i,defaultApps[i]));
         update();
     }
     private void dock(int x,int index,String title,String symbol,String pkg){
-        FrameLayout f=box(x,535,198,111);
+        FrameLayout f=box(x,517,191,109);
         Drawable icon=appIcon(pkg);
-        if(icon!=null){ImageView iv=new ImageView(this);iv.setImageDrawable(icon);add(f,iv,78,14,42,42);}
+        if(icon!=null){ImageView iv=new ImageView(this);iv.setImageDrawable(icon);add(f,iv,75,14,42,42);}
         else label(f,symbol,10,10,178,48,34,Color.WHITE,true);
-        label(f,appLabel(pkg,title),5,62,188,35,20,Color.WHITE,true);
+        label(f,appLabel(pkg,title),5,62,181,35,20,Color.WHITE,true);
         if(index==0)f.setOnClickListener(v->settingsMenu());
         else if(index==1)f.setOnClickListener(v->pick(null,"التطبيقات المثبتة",null));
         else{
@@ -249,6 +265,34 @@ public class MainActivity extends Activity {
             f.setOnClickListener(v->{String p=prefs.getString("slot"+slot,defaultApps[slot]);if(!launch(p))pick("slot"+slot,"اختيار التطبيق المفضل",null);});
             f.setOnLongClickListener(v->{pick("slot"+slot,"استبدال التطبيق المفضل",null);return true;});
         }
+    }
+    private TextView railButton(FrameLayout f,String title,int x,int y,int w,int h,Runnable action){
+        TextView v=label(f,title,x,y,w,h,33,Color.WHITE,true);v.setOnClickListener(z->action.run());return v;
+    }
+    private void loadSkin(){
+        try(java.io.InputStream in=getAssets().open("neon_overlay.png")){
+            Bitmap b=BitmapFactory.decodeStream(in);
+            if(b!=null&&b.getWidth()==1280&&b.getHeight()==720&&b.hasAlpha())skinOriginal=b;
+        }catch(Exception ignored){}
+    }
+    private Bitmap skinForAccent(){
+        if(skinOriginal==null)return null;
+        if(skinTinted!=null&&skinTintAccent==accent)return skinTinted;
+        int w=skinOriginal.getWidth(),h=skinOriginal.getHeight();
+        int[] pixels=new int[w*h];skinOriginal.getPixels(pixels,0,w,0,0,w,h);
+        float[] target=new float[3],hsv=new float[3];Color.colorToHSV(accent,target);
+        for(int i=0;i<pixels.length;i++){
+            int c=pixels[i],a=Color.alpha(c);if(a==0)continue;
+            Color.colorToHSV(c,hsv);
+            // Hue change limited to the green/cyan artwork. Neutral white highlights and alpha are untouched.
+            if(hsv[0]<65||hsv[0]>180||hsv[1]<.12f)continue;
+            float originalHue=hsv[0],sat=hsv[1];
+            hsv[0]=(target[0]+(originalHue-120f)*.24f+360f)%360f;
+            hsv[1]=sat*target[1];
+            pixels[i]=Color.HSVToColor(a,hsv);
+        }
+        skinTinted=Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888);skinTintAccent=accent;
+        return skinTinted;
     }
     private void notice(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
     private Bitmap loadPrivateImage(String name){
@@ -393,8 +437,9 @@ public class MainActivity extends Activity {
             mapView.setMinZoomLevel(3.0);mapView.setMaxZoomLevel(19.0);
             mapView.getController().setZoom(mapZoom);
             mapView.getController().setCenter(mapCenter);
-            add(nav,mapView,13,60,522,472);
-            mapStatus=label(nav,"© OpenStreetMap contributors",13,533,522,27,16,Color.WHITE,false);
+            add(nav,mapView,17,88,539,406);
+            View strip=new View(this);strip.setBackgroundColor(0xff06130d);add(nav,strip,17,494,539,67);
+            mapStatus=label(nav,"© OpenStreetMap contributors",21,494,531,23,15,Color.WHITE,false);
             mapStatus.setContentDescription("حقوق الخريطة OpenStreetMap");
             mapStatus.setOnClickListener(v->{try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://www.openstreetmap.org/copyright")));}catch(Exception e){}});
             GpsMyLocationProvider gps=new GpsMyLocationProvider(this);
@@ -464,7 +509,7 @@ public class MainActivity extends Activity {
             .setNegativeButton("إلغاء",null).show();
     }
     private void openProjection(){if(!launch(prefs.getString("projection","")))pick("projection","اختيار تطبيق ربط الهاتف (ZLink / TLink / AutoKit)",null);}
-    private void setAccent(int c){accent=c;prefs.edit().putInt("accent",c).apply();build();}
+    private void setAccent(int c){accent=c;skinTinted=null;prefs.edit().putInt("accent",c).apply();build();}
     private void customColor(){
         LinearLayout ll=new LinearLayout(this);ll.setOrientation(1);ll.setPadding(24,20,24,20);
         TextView preview=new TextView(this);preview.setText("معاينة اللون");preview.setGravity(Gravity.CENTER);preview.setTextColor(Color.WHITE);ll.addView(preview,new LinearLayout.LayoutParams(-1,70));
