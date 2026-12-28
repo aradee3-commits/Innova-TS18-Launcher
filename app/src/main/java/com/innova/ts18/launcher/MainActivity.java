@@ -54,6 +54,11 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         if(b!=null)pendingImageRequest=b.getInt("pendingImageRequest",PICK_CAR);
         prefs=getSharedPreferences("innova_layout",MODE_PRIVATE);
+        // Switch the navigation shortcut to Google Maps on the first launch of v0.6.2.
+        // Later choices made in Settings remain persistent.
+        if(!prefs.getBoolean("navDefaultGoogleV062",false)){
+            prefs.edit().putString("nav","com.google.android.apps.maps").putBoolean("navDefaultGoogleV062",true).apply();
+        }
         accent=prefs.getInt("accent",0xff28ed70);
         loadScene();
         loadSkin();
@@ -190,7 +195,7 @@ public class MainActivity extends Activity {
         label(root,"الواجهة الرئيسية",1015,4,240,44,21,Color.WHITE,true);
         FrameLayout rail=box(9,80,72,566);
         railButton(rail,"▦",8,60,56,60,()->showAppGrid(null)).setContentDescription("التطبيقات");
-        railButton(rail,"◇",8,144,56,60,()->openBalady()).setContentDescription("فتح الملاحة");
+        railButton(rail,"◇",8,144,56,60,()->openNavigation()).setContentDescription("فتح الملاحة");
         railButton(rail,"♫",8,228,56,60,()->musicChoice()).setContentDescription("الموسيقى");
         railButton(rail,"▣",8,312,56,60,()->openProjection()).setContentDescription("ربط الجوال");
         railButton(rail,"⚙",8,455,56,66,()->settingsMenu()).setContentDescription("الإعدادات");
@@ -198,7 +203,7 @@ public class MainActivity extends Activity {
         label(nav,"الملاحة   ◇",30,29,508,53,34,Color.WHITE,true);
         if(!skinReady)makeMap(nav);
         control(nav,"موقعي",27,516,160,43,()->requestMapLocation());
-        TextView balady=control(nav,"فتح بلدي+",196,516,338,43,()->openBalady());
+        TextView balady=control(nav,"فتح خرائط",196,516,338,43,()->openNavigation());
         balady.setOnLongClickListener(v->{pick("nav","اختيار تطبيق الملاحة",null);return true;});
         FrameLayout car=box(929,80,339,169);
         car.setClipChildren(true);
@@ -450,7 +455,7 @@ public class MainActivity extends Activity {
         }catch(Exception e){
             releaseMap();
             label(nav,"الخريطة غير متاحة على هذا النظام",12,190,522,90,23,Color.WHITE,true);
-            label(nav,"استخدم زر فتح بلدي+",12,290,522,75,21,Color.WHITE,false);
+            label(nav,"استخدم زر فتح خرائط",12,290,522,75,21,Color.WHITE,false);
         }
     }
     private void releaseMap(){
@@ -498,15 +503,14 @@ public class MainActivity extends Activity {
         if(request==MAP_PERMISSION){if(hasLocation()){followLocation=true;prefs.edit().putBoolean("mapFollow",true).apply();startLocation();}else notice("يمكن استخدام الخريطة دون إذن الموقع");}
     }
     private void stopLocation(){followLocation=false;prefs.edit().putBoolean("mapFollow",false).apply();if(locationOverlay!=null){locationOverlay.disableFollowLocation();locationOverlay.disableMyLocation();}}
-    private void openBalady(){
-        String selected=prefs.getString("nav","");
-        if(!selected.isEmpty()&&launch(selected))return;
-        if(launch("com.naveri.baladyplus")||launch("momra.balady.android"))return;
-        new AlertDialog.Builder(this).setTitle("بلدي+")
-            .setMessage("لم يتم العثور على تطبيق بلدي+ على الشاشة. ثبته من Google Play أو اختر تطبيق ملاحة مثبتًا.")
+    private void openNavigation(){
+        String selected=prefs.getString("nav","com.google.android.apps.maps");
+        if(launch(selected))return;
+        if(!selected.equals("com.google.android.apps.maps")&&launch("com.google.android.apps.maps"))return;
+        new AlertDialog.Builder(this).setTitle("فتح خرائط")
+            .setMessage("تعذر فتح تطبيق الخرائط. تحقق من تثبيت Google Maps أو اختر تطبيق ملاحة آخر من الإعدادات.")
             .setPositiveButton("اختيار تطبيق",(d,w)->pick("nav","اختيار تطبيق الملاحة",null))
-            .setNeutralButton("Google Play",(d,w)->{try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://play.google.com/store/apps/details?id=com.naveri.baladyplus")));}catch(Exception e){notice("المتجر غير متاح");}})
-            .setNegativeButton("إلغاء",null).show();
+            .setNegativeButton("إغلاق",null).show();
     }
     private List<ResolveInfo> installedLaunchers(){
         Intent i=new Intent(Intent.ACTION_MAIN);i.addCategory(Intent.CATEGORY_LAUNCHER);
@@ -577,11 +581,53 @@ public class MainActivity extends Activity {
         if(bold)v.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
         v.setMaxLines(2);v.setEllipsize(TextUtils.TruncateAt.END);gridAdd(f,v,x,y,w,h);return v;
     }
+    private class SwipeGrid extends FrameLayout{
+        float downX,downY;
+        boolean swiping;
+        final int slop;
+        final int minSwipe;
+        java.util.function.IntConsumer pageChange;
+        SwipeGrid(Context context){
+            super(context);
+            slop=ViewConfiguration.get(context).getScaledTouchSlop();
+            minSwipe=Math.round(48*getResources().getDisplayMetrics().density);
+        }
+        private void begin(MotionEvent e){downX=e.getX();downY=e.getY();swiping=false;}
+        @Override public boolean onInterceptTouchEvent(MotionEvent e){
+            int action=e.getActionMasked();
+            if(action==MotionEvent.ACTION_DOWN){begin(e);return false;}
+            if(action==MotionEvent.ACTION_MOVE){
+                float dx=e.getX()-downX,dy=e.getY()-downY;
+                if(Math.abs(dx)>slop&&Math.abs(dx)>Math.abs(dy)*1.3f){
+                    swiping=true;return true;
+                }
+            }
+            return swiping;
+        }
+        @Override public boolean onTouchEvent(MotionEvent e){
+            int action=e.getActionMasked();
+            if(action==MotionEvent.ACTION_DOWN){begin(e);return true;}
+            if(action==MotionEvent.ACTION_MOVE){
+                float dx=e.getX()-downX,dy=e.getY()-downY;
+                if(Math.abs(dx)>slop&&Math.abs(dx)>Math.abs(dy)*1.3f)swiping=true;
+                return true;
+            }
+            if(action==MotionEvent.ACTION_UP){
+                float dx=e.getX()-downX,dy=e.getY()-downY;
+                if(swiping&&Math.abs(dx)>=minSwipe&&Math.abs(dx)>Math.abs(dy)*1.3f&&pageChange!=null){
+                    pageChange.accept(dx<0?1:-1);
+                }
+                swiping=false;return true;
+            }
+            if(action==MotionEvent.ACTION_CANCEL)swiping=false;
+            return true;
+        }
+    }
     private void showAppGrid(String slotKey){
         List<ResolveInfo> apps=installedLaunchers();
         if(apps.isEmpty()){notice("لا توجد تطبيقات متاحة");return;}
         final Dialog dialog=new Dialog(this,android.R.style.Theme_Material_NoActionBar_Fullscreen);
-        final FrameLayout page=new FrameLayout(this);
+        final SwipeGrid page=new SwipeGrid(this);
         page.setBackgroundColor(0xff07100e);
         page.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         dialog.setContentView(page);
@@ -626,14 +672,30 @@ public class MainActivity extends Activity {
                         else {dialog.dismiss();if(!launchEntry(item))notice("تعذر فتح التطبيق");}
                     });
                 }
-                TextView prev=gridText(page,"‹  السابقة",65,604,250,76,29,true);
-                TextView next=gridText(page,"التالية  ›",965,604,250,76,29,true);
-                prev.setBackground(new NeonPanel(accent,page.getHeight()/720f));next.setBackground(new NeonPanel(accent,page.getHeight()/720f));
-                prev.setEnabled(index[0]>0);prev.setAlpha(index[0]>0?1f:.35f);
-                next.setEnabled(index[0]+1<pageCount);next.setAlpha(index[0]+1<pageCount?1f:.35f);
-                prev.setOnClickListener(v->{if(index[0]>0){index[0]--;run();}});
-                next.setOnClickListener(v->{if(index[0]+1<pageCount){index[0]++;run();}});
-                gridText(page,(index[0]+1)+" / "+pageCount,460,611,360,62,28,true);
+                // Page indicators are visual only. A horizontal swipe changes pages,
+                // including when it starts on an app tile.
+                int dots=Math.min(pageCount,12);
+                int currentDot=pageCount<=12?index[0]:Math.round(index[0]*11f/(pageCount-1));
+                int spacing=28,startX=640-(dots*spacing)/2;
+                for(int k=0;k<dots;k++){
+                    View dot=new View(MainActivity.this);
+                    GradientDrawable shape=new GradientDrawable();
+                    shape.setShape(GradientDrawable.OVAL);
+                    shape.setColor(k==currentDot?accent:0xff626c68);
+                    dot.setBackground(shape);
+                    int d=k==currentDot?15:10;
+                    gridAdd(page,dot,startX+k*spacing+(spacing-d)/2,619+(15-d)/2,d,d);
+                }
+                gridText(page,(index[0]+1)+" / "+pageCount,460,638,360,42,23,true);
+            }
+        };
+        page.pageChange=direction->{
+            int target=Math.max(0,Math.min(pageCount-1,index[0]+direction));
+            if(target!=index[0]){
+                index[0]=target;
+                render.run();
+                page.animate().cancel();
+                page.setAlpha(.72f);page.animate().alpha(1f).setDuration(130).start();
             }
         };
         page.addOnLayoutChangeListener((v,l,t,rr,b,ol,ot,or,ob)->{if(rr-l!=or-ol||b-t!=ob-ot)page.post(render);});

@@ -10,3 +10,6 @@ V0.6.0 loads `app/src/main/assets/neon_overlay.png` (1280x720 RGBA). The live ma
 
 ## V0.6.1
 Full-screen paginated app drawer (4 columns × 2 rows) with large app icons and labels; also used to select favorites. Phone projection shortcut automatically tries a saved app or detects a compatible installed TLink/ZLink or similar vendor app by its launcher label/package, preferring system apps. It does not activate a license, install projection services, or establish a connection itself; the vendor app handles these. Normal tap never opens an app list if detection fails. Manual override remains in settings. Configure/test only while parked.
+
+## V0.6.2
+App drawer pages change by horizontal swipes (left for next, right for previous), with noninteractive page indicators instead of arrow buttons. Touch interception cancels tile taps during a horizontal swipe. Google Maps becomes the external navigation app on first launch after upgrade; later manual choices are retained. The shortcut label is فتح خرائط. The live embedded map remains OpenStreetMap, not Google Maps. Test the interaction while parked.
