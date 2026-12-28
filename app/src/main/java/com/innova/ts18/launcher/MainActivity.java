@@ -74,30 +74,80 @@ public class MainActivity extends Activity {
     }
     private Drawable panel(boolean solid){return new NeonPanel(accent,sy);}
     private static class NeonPanel extends Drawable{
-        final Paint p=new Paint(3);final int a;final float unit;
-        NeonPanel(int color,float u){a=color;unit=u;}
+        final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.DITHER_FLAG);
+        final int a;final float u;
+        NeonPanel(int color,float unit){a=color|0xff000000;u=unit;}
         private int alpha(int n){return (a&0xffffff)|(n<<24);}
+        private int mix(int other,float t){return Color.rgb((int)(Color.red(a)*(1-t)+Color.red(other)*t),(int)(Color.green(a)*(1-t)+Color.green(other)*t),(int)(Color.blue(a)*(1-t)+Color.blue(other)*t));}
+        private void shader(Shader shader,Paint.Style style,float width){
+            p.setShader(null);p.setColor(Color.WHITE);p.setAlpha(255);p.setStyle(style);p.setStrokeWidth(width);p.setShader(shader);
+        }
+        private void flat(int color,Paint.Style style,float width){p.setShader(null);p.setColor(color);p.setStyle(style);p.setStrokeWidth(width);}
         public void draw(Canvas c){
-            Rect bounds=getBounds();float w=bounds.width(),h=bounds.height();if(w<4||h<4)return;
+            Rect bounds=getBounds();float w=bounds.width(),h=bounds.height();if(w<8||h<8)return;
             c.save();c.translate(bounds.left,bounds.top);
-            float inset=6*unit,r=Math.min(24*unit,h*.28f);
+            float unit=Math.max(.5f,Math.min(u,Math.min(w,h)/28f));
+            float inset=8*unit,r=Math.min(31*unit,Math.min(w,h)*.32f);
             RectF b=new RectF(inset,inset,w-inset,h-inset);
             if(b.width()<=0||b.height()<=0){c.restore();return;}
-            p.setStyle(Paint.Style.STROKE);
-            for(int i=6;i>=1;i--){p.setStrokeWidth((i*2f+1)*unit);p.setColor(alpha(8+(6-i)*5));c.drawRoundRect(b,r,r,p);}
-            p.setStyle(Paint.Style.FILL);
-            p.setShader(new LinearGradient(0,b.top,0,b.bottom,new int[]{0xff102923,0xff06110f,0xff020908,0xff0a1c13},new float[]{0,.32f,.75f,1},Shader.TileMode.CLAMP));c.drawRoundRect(b,r,r,p);p.setShader(null);
+            // Reset paint opacity before every gradient. Glow opacity must never leak into the panel fill.
+            for(int k=10;k>=1;k--){
+                flat(alpha(8+(10-k)*4),Paint.Style.STROKE,k*1.8f*unit);
+                c.drawRoundRect(b,r,r,p);
+            }
+            flat(0xff020907,Paint.Style.FILL,0);c.drawRoundRect(b,r,r,p);
+            shader(new LinearGradient(0,b.top,0,b.bottom,new int[]{mix(0xff071512,.84f),mix(0xff020b08,.96f),0xff010906,mix(0xff05130b,.86f)},new float[]{0,.27f,.72f,1},Shader.TileMode.CLAMP),Paint.Style.FILL,0);
+            c.drawRoundRect(b,r,r,p);
             Path clip=new Path();clip.addRoundRect(b,r,r,Path.Direction.CW);c.save();c.clipPath(clip);
-            p.setShader(new LinearGradient(0,0,w*.7f,h*.65f,new int[]{0x72ffffff,0x12ffffff,0x00ffffff},null,Shader.TileMode.CLAMP));
-            Path gloss=new Path();gloss.moveTo(0,0);gloss.lineTo(w*.83f,0);gloss.cubicTo(w*.42f,h*.12f,w*.24f,h*.38f,0,h*.62f);gloss.close();c.drawPath(gloss,p);p.setShader(null);
-            Path ribbon=new Path();ribbon.moveTo(0,h*.76f);ribbon.cubicTo(w*.25f,h*1.05f,w*.68f,h*.94f,w,h*.48f);ribbon.lineTo(w,h);ribbon.lineTo(0,h);ribbon.close();
-            p.setShader(new LinearGradient(0,h*.54f,w,h,new int[]{alpha(8),alpha(32),alpha(100)},null,Shader.TileMode.CLAMP));c.drawPath(ribbon,p);p.setShader(null);
-            p.setStyle(Paint.Style.STROKE);Path sweep=new Path();sweep.moveTo(0,h*.77f);sweep.cubicTo(w*.25f,h*1.04f,w*.73f,h*.93f,w,h*.48f);p.setColor(alpha(100));p.setStrokeWidth(2*unit);c.drawPath(sweep,p);
-            c.restore();p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(1.7f*unit);p.setColor(alpha(245));c.drawRoundRect(b,r,r,p);
-            RectF inner=new RectF(b);inner.inset(3*unit,3*unit);if(inner.width()>0&&inner.height()>0){p.setShader(new LinearGradient(0,0,w,h,new int[]{0xbbeafff1,alpha(100),alpha(235)},null,Shader.TileMode.CLAMP));p.setStrokeWidth(unit);c.drawRoundRect(inner,Math.max(1,r-3*unit),Math.max(1,r-3*unit),p);p.setShader(null);}
-            p.setStyle(Paint.Style.FILL);c.restore();
+            // Convex glass highlight fading from upper left.
+            Path gloss=new Path();gloss.moveTo(b.left,b.top);gloss.lineTo(w*.86f,b.top);
+            gloss.cubicTo(w*.46f,h*.10f,w*.20f,h*.30f,b.left,h*.58f);gloss.close();
+            shader(new LinearGradient(0,0,w*.68f,h*.57f,new int[]{0xafffffff,0x38e5fff1,0x00ffffff},new float[]{0,.28f,1},Shader.TileMode.CLAMP),Paint.Style.FILL,0);
+            c.drawPath(gloss,p);
+            // Two luminous ribbons sweep up along the lower right corner.
+            Path ribbon=new Path();ribbon.moveTo(b.left,h*.72f);ribbon.cubicTo(w*.27f,h*1.04f,w*.71f,h*.94f,b.right,h*.48f);
+            ribbon.lineTo(b.right,b.bottom);ribbon.lineTo(b.left,b.bottom);ribbon.close();
+            shader(new LinearGradient(0,h*.65f,w,h,new int[]{alpha(15),alpha(45),alpha(190)},new float[]{0,.48f,1},Shader.TileMode.CLAMP),Paint.Style.FILL,0);c.drawPath(ribbon,p);
+            Path sweep=new Path();sweep.moveTo(b.left,h*.73f);sweep.cubicTo(w*.27f,h*1.04f,w*.71f,h*.94f,b.right,h*.48f);
+            shader(new LinearGradient(0,0,w,h,new int[]{alpha(25),alpha(100),mix(Color.WHITE,.35f)},null,Shader.TileMode.CLAMP),Paint.Style.STROKE,2.5f*unit);c.drawPath(sweep,p);
+            Path sweep2=new Path();sweep2.moveTo(b.left,h*.81f);sweep2.cubicTo(w*.29f,h*1.05f,w*.76f,h*.97f,b.right,h*.60f);
+            flat(alpha(130),Paint.Style.STROKE,1.3f*unit);c.drawPath(sweep2,p);
+            // Bright spot below the glass, keeping the middle dark for text.
+            shader(new RadialGradient(w*.90f,h*.98f,Math.max(1,h*.45f),new int[]{alpha(150),alpha(50),alpha(0)},null,Shader.TileMode.CLAMP),Paint.Style.FILL,0);c.drawRect(b,p);
+            c.restore();
+            flat(alpha(210),Paint.Style.STROKE,3.5f*unit);c.drawRoundRect(b,r,r,p);
+            RectF inner=new RectF(b);inner.inset(3.2f*unit,3.2f*unit);
+            if(inner.width()>0&&inner.height()>0){
+                shader(new LinearGradient(0,0,w,h,new int[]{0xfff1fff7,mix(Color.WHITE,.45f),alpha(100),mix(Color.WHITE,.18f),0xffecfff3},new float[]{0,.17f,.52f,.84f,1},Shader.TileMode.CLAMP),Paint.Style.STROKE,1.55f*unit);
+                c.drawRoundRect(inner,Math.max(1,r-3*unit),Math.max(1,r-3*unit),p);
+            }
+            // Concentrated neon highlights on the rim rather than one flat line.
+            for(int side=0;side<2;side++){
+                float cx=side==0?w*.20f:w*.80f,cy=side==0?b.top:b.bottom;
+                float rr=Math.max(1,Math.min(w*.30f,h*.37f));
+                shader(new RadialGradient(cx,cy,rr,new int[]{0xfaffffff,alpha(245),alpha(0)},new float[]{0,.22f,1},Shader.TileMode.CLAMP),Paint.Style.STROKE,3.3f*unit);
+                c.drawRoundRect(b,r,r,p);
+            }
+            p.setShader(null);p.setAlpha(255);c.restore();
         }
         public void setAlpha(int a){}public void setColorFilter(ColorFilter f){}public int getOpacity(){return PixelFormat.TRANSLUCENT;}
+    }
+    private Drawable playRing(){
+        return new Drawable(){
+            final Paint p=new Paint(3);
+            public void draw(Canvas c){
+                Rect b=getBounds();float cx=b.exactCenterX(),cy=b.exactCenterY(),r=Math.min(b.width(),b.height())*.39f;
+                p.setShader(null);p.setStyle(Paint.Style.STROKE);
+                for(int i=7;i>=1;i--){p.setStrokeWidth(i*2*sy);p.setColor((accent&0xffffff)|((12+(7-i)*6)<<24));c.drawCircle(cx,cy,r,p);}
+                p.setStyle(Paint.Style.FILL);p.setColor(Color.WHITE);p.setShader(new RadialGradient(cx,cy,Math.max(1,r),new int[]{0xff16332a,0xff020b08},null,Shader.TileMode.CLAMP));c.drawCircle(cx,cy,r,p);
+                p.setShader(null);p.setColor(accent);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(3*sy);c.drawCircle(cx,cy,r,p);
+                p.setColor(0xffedfff6);p.setStrokeWidth(1.1f*sy);c.drawCircle(cx,cy,r-3*sy,p);p.setStyle(Paint.Style.FILL);
+            }
+            public void setAlpha(int a){}public void setColorFilter(ColorFilter f){}public int getOpacity(){return PixelFormat.TRANSLUCENT;}
+        };
+    }
+    private TextView musicButton(FrameLayout f,String title,int x,int y,int w,int h,Runnable action){
+        TextView v=label(f,title,x,y,w,h,32,Color.WHITE,true);v.setOnClickListener(z->action.run());return v;
     }
     private int blend(int a,int b,float f){return Color.rgb((int)(Color.red(a)*(1-f)+Color.red(b)*f),(int)(Color.green(a)*(1-f)+Color.green(b)*f),(int)(Color.blue(a)*(1-f)+Color.blue(b)*f));}
     private FrameLayout box(int x,int y,int w,int h){FrameLayout f=new FrameLayout(this);f.setBackground(panel(true));add(root,f,x,y,w,h);return f;}
@@ -168,11 +218,11 @@ public class MainActivity extends Activity {
             public void onStartTrackingTouch(SeekBar s){dragging=true;}
             public void onStopTrackingTouch(SeekBar s){dragging=false;MediaController c=current();long d=duration(c);if(c!=null&&d>0&&supports(c,PlaybackState.ACTION_SEEK_TO))c.getTransportControls().seekTo(d*s.getProgress()/1000L);else notice("المنصة لا تدعم تغيير الموضع");}
         });
-        control(music,"−15",14,166,76,66,()->transport(0));
-        control(music,"|◀",96,166,76,66,()->transport(1));
-        play=control(music,"▶",178,161,82,76,()->transport(2));
-        control(music,"▶|",266,166,76,66,()->transport(3));
-        control(music,"+15",348,166,76,66,()->transport(4));
+        musicButton(music,"−15",14,166,76,66,()->transport(0));
+        musicButton(music,"|◀",96,166,76,66,()->transport(1));
+        play=musicButton(music,"▶",178,161,82,76,()->transport(2));play.setBackground(playRing());
+        musicButton(music,"▶|",266,166,76,66,()->transport(3));
+        musicButton(music,"+15",348,166,76,66,()->transport(4));
         FrameLayout phone=box(1080,254,176,250);
         String projection=prefs.getString("projection","");
         Drawable projectionIcon=appIcon(projection);
@@ -493,7 +543,7 @@ public class MainActivity extends Activity {
         final Paint p=new Paint(3);ToyotaBadge(Context c){super(c);}
         protected void onDraw(Canvas c){
             c.save();c.scale(getWidth()/254f,getHeight()/149f);
-            p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(7);
+            p.setColor(Color.WHITE);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(7);
             p.setShader(new LinearGradient(0,12,0,112,new int[]{0xffffffff,0xffc5cdd0,0xff69797e,0xfff2f5f5},null,Shader.TileMode.CLAMP));
             c.drawOval(40,7,214,107,p);c.drawOval(40,8,214,64,p);c.drawOval(103,9,151,106,p);
             p.setShader(null);p.setStyle(Paint.Style.FILL);p.setColor(0xffed2736);p.setTextSize(29);p.setTypeface(Typeface.create("sans-serif",Typeface.BOLD));p.setTextAlign(Paint.Align.CENTER);c.drawText("TOYOTA",127,139,p);c.restore();
@@ -518,7 +568,8 @@ public class MainActivity extends Activity {
             Path edge=new Path();edge.moveTo(6,52);edge.cubicTo(5,22,100,61,250,54);edge.cubicTo(420,45,400,9,575,9);edge.moveTo(1274,52);edge.cubicTo(1240,62,1080,55,970,55);edge.cubicTo(900,55,850,8,790,8);
             edge.moveTo(7,100);edge.cubicTo(3,270,4,570,14,627);edge.cubicTo(20,699,118,711,235,711);edge.lineTo(1050,711);edge.cubicTo(1180,711,1272,680,1274,600);
             for(int k=7;k>=1;k--){p.setStrokeWidth(k*3f);p.setColor((accent&0xffffff)|((8+(7-k)*5)<<24));c.drawPath(edge,p);}
-            p.setStrokeWidth(2.4f);p.setColor(accent);c.drawPath(edge,p);
+            p.setStrokeWidth(3.5f);p.setColor(accent);c.drawPath(edge,p);
+            p.setColor(Color.WHITE);p.setShader(new LinearGradient(0,0,1280,720,new int[]{0xffe9fff0,accent,0xffbaffd4,accent,0xffe9fff0},null,Shader.TileMode.CLAMP));p.setStrokeWidth(1.3f);c.drawPath(edge,p);p.setShader(null);
             p.setStyle(Paint.Style.FILL);c.restore();
         }
     }
