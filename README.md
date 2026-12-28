@@ -7,3 +7,6 @@ V0.5.1 resets Paint opacity before gradients, uses opaque dark glass fill, layer
 
 ## PNG skin
 V0.6.0 loads `app/src/main/assets/neon_overlay.png` (1280x720 RGBA). The live map is below the transparent window; clock, media, logo, and app controls are independent views above the skin. The green/cyan pixels are hue shifted to the selected accent while preserving luminance (HSV value), alpha, and low-saturation highlights. Other photos, map and icons are not tinted. If the PNG is absent, an older programmatic panel fallback is used. Upload the exact supplied PNG to enable the new skin. Physical rendering has not been verified.
+
+## V0.6.1
+Full-screen paginated app drawer (4 columns × 2 rows) with large app icons and labels; also used to select favorites. Phone projection shortcut automatically tries a saved app or detects a compatible installed TLink/ZLink or similar vendor app by its launcher label/package, preferring system apps. It does not activate a license, install projection services, or establish a connection itself; the vendor app handles these. Normal tap never opens an app list if detection fails. Manual override remains in settings. Configure/test only while parked.

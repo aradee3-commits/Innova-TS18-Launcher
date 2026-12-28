@@ -189,7 +189,7 @@ public class MainActivity extends Activity {
         label(root,"Innova TS18",75,4,220,44,22,Color.WHITE,true);
         label(root,"الواجهة الرئيسية",1015,4,240,44,21,Color.WHITE,true);
         FrameLayout rail=box(9,80,72,566);
-        railButton(rail,"▦",8,60,56,60,()->pick(null,"التطبيقات المثبتة",null)).setContentDescription("التطبيقات");
+        railButton(rail,"▦",8,60,56,60,()->showAppGrid(null)).setContentDescription("التطبيقات");
         railButton(rail,"◇",8,144,56,60,()->openBalady()).setContentDescription("فتح الملاحة");
         railButton(rail,"♫",8,228,56,60,()->musicChoice()).setContentDescription("الموسيقى");
         railButton(rail,"▣",8,312,56,60,()->openProjection()).setContentDescription("ربط الجوال");
@@ -240,7 +240,7 @@ public class MainActivity extends Activity {
         musicButton(music,"▶|",247,151,65,65,()->transport(3));
         musicButton(music,"+15",319,151,65,65,()->transport(4));
         FrameLayout phone=box(1058,261,210,230);
-        String projection=prefs.getString("projection","");
+        String projection=detectProjectionPackage();
         Drawable projectionIcon=appIcon(projection);
         if(projectionIcon!=null){ImageView iv=new ImageView(this);iv.setImageDrawable(projectionIcon);iv.setScaleType(ImageView.ScaleType.FIT_CENTER);add(phone,iv,67,30,76,76);}
         else add(phone,new ProjectionBadge(this),57,21,96,96);
@@ -259,11 +259,11 @@ public class MainActivity extends Activity {
         else label(f,symbol,10,10,178,48,34,Color.WHITE,true);
         label(f,appLabel(pkg,title),5,62,181,35,20,Color.WHITE,true);
         if(index==0)f.setOnClickListener(v->settingsMenu());
-        else if(index==1)f.setOnClickListener(v->pick(null,"التطبيقات المثبتة",null));
+        else if(index==1)f.setOnClickListener(v->showAppGrid(null));
         else{
             int slot=index-2;
-            f.setOnClickListener(v->{String p=prefs.getString("slot"+slot,defaultApps[slot]);if(!launch(p))pick("slot"+slot,"اختيار التطبيق المفضل",null);});
-            f.setOnLongClickListener(v->{pick("slot"+slot,"استبدال التطبيق المفضل",null);return true;});
+            f.setOnClickListener(v->{String p=prefs.getString("slot"+slot,defaultApps[slot]);if(!launch(p))showAppGrid("slot"+slot);});
+            f.setOnLongClickListener(v->{showAppGrid("slot"+slot);return true;});
         }
     }
     private TextView railButton(FrameLayout f,String title,int x,int y,int w,int h,Runnable action){
@@ -508,7 +508,143 @@ public class MainActivity extends Activity {
             .setNeutralButton("Google Play",(d,w)->{try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://play.google.com/store/apps/details?id=com.naveri.baladyplus")));}catch(Exception e){notice("المتجر غير متاح");}})
             .setNegativeButton("إلغاء",null).show();
     }
-    private void openProjection(){if(!launch(prefs.getString("projection","")))pick("projection","اختيار تطبيق ربط الهاتف (ZLink / TLink / AutoKit)",null);}
+    private List<ResolveInfo> installedLaunchers(){
+        Intent i=new Intent(Intent.ACTION_MAIN);i.addCategory(Intent.CATEGORY_LAUNCHER);
+        List<ResolveInfo> all=getPackageManager().queryIntentActivities(i,0);
+        List<ResolveInfo> apps=new ArrayList<>();
+        Set<String> seen=new HashSet<>();
+        for(ResolveInfo a:all){
+            if(a.activityInfo==null||!a.activityInfo.enabled||!a.activityInfo.exported)continue;
+            String pkg=a.activityInfo.packageName;
+            if(pkg.equals(getPackageName())||!seen.add(pkg))continue;
+            apps.add(a);
+        }
+        apps.sort((a,b)->String.CASE_INSENSITIVE_ORDER.compare(a.loadLabel(getPackageManager()).toString(),b.loadLabel(getPackageManager()).toString()));
+        return apps;
+    }
+    private int projectionScore(ResolveInfo info){
+        String pkg=info.activityInfo.packageName.toLowerCase(Locale.ROOT);
+        String label=info.loadLabel(getPackageManager()).toString().toLowerCase(Locale.ROOT).replaceAll("[\\s_\\-]","");
+        if(pkg.equals("com.google.android.projection.gearhead")||pkg.startsWith("com.google.android."))return 0;
+        String[] names={"tlink","zlink","autokit","carletter","speedplay","carbitlink","phonelink","carplay","easyconnect","carlink"};
+        int score=0;
+        for(int i=0;i<names.length;i++){
+            String n=names[i];int rank=100-i*5;
+            if(label.equals(n)||label.matches(java.util.regex.Pattern.quote(n)+"[0-9]+"))score=Math.max(score,rank+20);
+            else if(pkg.contains(n)||label.startsWith(n))score=Math.max(score,rank);
+        }
+        boolean system=(info.activityInfo.applicationInfo.flags&(ApplicationInfo.FLAG_SYSTEM|ApplicationInfo.FLAG_UPDATED_SYSTEM_APP))!=0;
+        if(system&&(label.equals("androidauto")||label.equals("ربطالجوال")||label.equals("ربطالهاتف")||label.equals("رابطالهاتف")||label.equals("airplay")||label.equals("انعكاسالشاشة")))score=Math.max(score,60);
+        if(score>0&&system)score+=15;
+        return score;
+    }
+    private String detectProjectionPackage(){
+        String saved=prefs.getString("projection","");
+        if(!saved.isEmpty()&&getPackageManager().getLaunchIntentForPackage(saved)!=null)return saved;
+        String best="";int score=0;
+        for(ResolveInfo a:installedLaunchers()){
+            int candidate=projectionScore(a);
+            if(candidate>score){score=candidate;best=a.activityInfo.packageName;}
+        }
+        return best;
+    }
+    private void openProjection(){
+        String pkg=detectProjectionPackage();
+        if(!pkg.isEmpty()&&launch(pkg)){
+            prefs.edit().putString("projection",pkg).apply();
+            return;
+        }
+        notice("لم يتم العثور على تطبيق ربط جوال متوافق. تحقق من تطبيق الربط الأصلي للشاشة.");
+    }
+    private boolean launchEntry(ResolveInfo entry){
+        try{
+            Intent i=new Intent(Intent.ACTION_MAIN);
+            i.addCategory(Intent.CATEGORY_LAUNCHER);
+            i.setComponent(new ComponentName(entry.activityInfo.packageName,entry.activityInfo.name));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            startActivity(i);return true;
+        }catch(Exception e){return false;}
+    }
+    private void gridAdd(FrameLayout f,View v,int x,int y,int w,int h){
+        float gx=f.getWidth()/1280f,gy=f.getHeight()/720f;
+        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(Math.max(1,Math.round(w*gx)),Math.max(1,Math.round(h*gy)));
+        lp.leftMargin=Math.round(x*gx);lp.topMargin=Math.round(y*gy);lp.gravity=Gravity.TOP|Gravity.LEFT;
+        f.addView(v,lp);
+    }
+    private TextView gridText(FrameLayout f,String title,int x,int y,int w,int h,float size,boolean bold){
+        TextView v=new TextView(this);v.setText(title);v.setTextColor(Color.WHITE);v.setGravity(Gravity.CENTER);
+        v.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,size*f.getHeight()/720f);
+        if(bold)v.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
+        v.setMaxLines(2);v.setEllipsize(TextUtils.TruncateAt.END);gridAdd(f,v,x,y,w,h);return v;
+    }
+    private void showAppGrid(String slotKey){
+        List<ResolveInfo> apps=installedLaunchers();
+        if(apps.isEmpty()){notice("لا توجد تطبيقات متاحة");return;}
+        final Dialog dialog=new Dialog(this,android.R.style.Theme_Material_NoActionBar_Fullscreen);
+        final FrameLayout page=new FrameLayout(this);
+        page.setBackgroundColor(0xff07100e);
+        page.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        dialog.setContentView(page);
+        final int[] index={0};
+        final int pageCount=(apps.size()+7)/8;
+        Runnable render=new Runnable(){
+            public void run(){
+                if(page.getWidth()<1||page.getHeight()<1)return;
+                page.removeAllViews();
+                if(scenePhoto!=null){
+                    ImageView bg=new ImageView(MainActivity.this);bg.setImageBitmap(scenePhoto);bg.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    gridAdd(page,bg,0,0,1280,720);
+                    View dim=new View(MainActivity.this);dim.setBackgroundColor(0xd9000908);gridAdd(page,dim,0,0,1280,720);
+                }
+                gridText(page,slotKey==null?"التطبيقات":"اختيار تطبيق مفضل",250,8,780,62,34,true);
+                TextView close=gridText(page,"رجوع  ↩",20,12,205,56,25,true);
+                close.setBackground(new NeonPanel(accent,page.getHeight()/720f));
+                close.setOnClickListener(v->dialog.dismiss());
+                for(int n=0;n<8;n++){
+                    int pos=index[0]*8+n;if(pos>=apps.size())break;
+                    ResolveInfo item=apps.get(pos);
+                    int col=n%4,row=n/4,x=20+312*col,y=85+245*row;
+                    FrameLayout tile=new FrameLayout(MainActivity.this);
+                    tile.setBackground(new NeonPanel(accent,page.getHeight()/720f));
+                    gridAdd(page,tile,x,y,304,232);
+                    float gx=page.getWidth()/1280f,gy=page.getHeight()/720f;
+                    ImageView icon=new ImageView(MainActivity.this);
+                    icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    try{icon.setImageDrawable(item.loadIcon(getPackageManager()));}catch(Exception ignored){}
+                    int iconSize=Math.round(112*Math.min(gx,gy));
+                    FrameLayout.LayoutParams ip=new FrameLayout.LayoutParams(iconSize,iconSize,Gravity.TOP|Gravity.CENTER_HORIZONTAL);
+                    ip.topMargin=Math.round(26*gy);tile.addView(icon,ip);
+                    TextView name=new TextView(MainActivity.this);
+                    name.setText(item.loadLabel(getPackageManager()));name.setTextColor(Color.WHITE);name.setGravity(Gravity.CENTER);
+                    name.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,26*gy);name.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
+                    name.setMaxLines(2);name.setEllipsize(TextUtils.TruncateAt.END);
+                    FrameLayout.LayoutParams np=new FrameLayout.LayoutParams(-1,Math.round(67*gy),Gravity.BOTTOM);
+                    np.setMargins(Math.round(12*gx),0,Math.round(12*gx),Math.round(14*gy));tile.addView(name,np);
+                    tile.setContentDescription(item.loadLabel(getPackageManager()));
+                    tile.setOnClickListener(v->{
+                        if(slotKey!=null){prefs.edit().putString(slotKey,item.activityInfo.packageName).apply();dialog.dismiss();build();}
+                        else {dialog.dismiss();if(!launchEntry(item))notice("تعذر فتح التطبيق");}
+                    });
+                }
+                TextView prev=gridText(page,"‹  السابقة",65,604,250,76,29,true);
+                TextView next=gridText(page,"التالية  ›",965,604,250,76,29,true);
+                prev.setBackground(new NeonPanel(accent,page.getHeight()/720f));next.setBackground(new NeonPanel(accent,page.getHeight()/720f));
+                prev.setEnabled(index[0]>0);prev.setAlpha(index[0]>0?1f:.35f);
+                next.setEnabled(index[0]+1<pageCount);next.setAlpha(index[0]+1<pageCount?1f:.35f);
+                prev.setOnClickListener(v->{if(index[0]>0){index[0]--;run();}});
+                next.setOnClickListener(v->{if(index[0]+1<pageCount){index[0]++;run();}});
+                gridText(page,(index[0]+1)+" / "+pageCount,460,611,360,62,28,true);
+            }
+        };
+        page.addOnLayoutChangeListener((v,l,t,rr,b,ol,ot,or,ob)->{if(rr-l!=or-ol||b-t!=ob-ot)page.post(render);});
+        dialog.show();
+        if(dialog.getWindow()!=null){
+            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            dialog.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT);
+            dialog.getWindow().setBackgroundDrawable(new ColorDrawable(0xff07100e));
+        }
+        page.post(render);
+    }
     private void setAccent(int c){accent=c;skinTinted=null;prefs.edit().putInt("accent",c).apply();build();}
     private void customColor(){
         LinearLayout ll=new LinearLayout(this);ll.setOrientation(1);ll.setPadding(24,20,24,20);
