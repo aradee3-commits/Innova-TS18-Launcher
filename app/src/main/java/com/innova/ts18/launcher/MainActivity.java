@@ -36,7 +36,16 @@ public class MainActivity extends Activity {
     private MapView mapView;
     private MyLocationNewOverlay locationOverlay;
     private GeoPoint mapCenter=new GeoPoint(24.0,45.0);
-    private double mapZoom=5.0;
+    private double mapZoom=5.0, preferredMapZoom=17.0;
+    private boolean headingUp=true, firstMapFix=false, mapZoomPending=false;
+    private float mapHeading=0f;
+    private long lastHeadingFix=0L;
+    private final Runnable saveMapZoomTask=()->{
+        if(mapView!=null&&firstMapFix&&!mapZoomPending){
+            double z=mapView.getZoomLevelDouble();
+            if(z>=3&&z<=19){preferredMapZoom=z;prefs.edit().putFloat("mapPreferredZoom",(float)z).apply();}
+        }
+    };
     private boolean resumed;
     private boolean followLocation;
     private TextView mapStatus;
@@ -68,7 +77,10 @@ public class MainActivity extends Activity {
         restoreUntil=SystemClock.elapsedRealtime()+60000;
         loadScene();
         loadSkin();
-        followLocation=prefs.getBoolean("mapFollow",false);
+        followLocation=prefs.getBoolean("mapFollow",hasLocation());
+        headingUp=prefs.getBoolean("mapHeadingUp",true);
+        preferredMapZoom=Math.max(3,Math.min(19,prefs.getFloat("mapPreferredZoom",17f)));
+        recordLaunch("onCreate",getIntent());
         setupMapConfig();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         root=new FrameLayout(this);
@@ -78,8 +90,9 @@ public class MainActivity extends Activity {
             if(r-l!=or-ol || bot-t!=ob-ot) root.post(()->build());
         });
     }
+    @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);recordLaunch("onNewIntent",intent);}
     @Override protected void onResume(){super.onResume();resumed=true;if(mapView!=null){mapView.onResume();if(followLocation&&hasLocation())startLocation();}handler.removeCallbacks(refresh);handler.post(refresh);}
-    @Override protected void onPause(){saveMediaSnapshot(current(),true);resumed=false;if(locationOverlay!=null)locationOverlay.disableMyLocation();if(mapView!=null)mapView.onPause();handler.removeCallbacks(refresh);super.onPause();}
+    @Override protected void onPause(){saveMediaSnapshot(current(),true);handler.removeCallbacks(saveMapZoomTask);saveMapZoomTask.run();resumed=false;if(locationOverlay!=null)locationOverlay.disableMyLocation();if(mapView!=null)mapView.onPause();handler.removeCallbacks(refresh);super.onPause();}
     @Override protected void onDestroy(){handler.removeCallbacks(refresh);releaseMap();super.onDestroy();}
     private void add(FrameLayout parent,View v,int x,int y,int w,int h){
         FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(Math.max(1,Math.round(w*sx)),Math.max(1,Math.round(h*sy)));
@@ -445,6 +458,7 @@ public class MainActivity extends Activity {
             mapView=new MapView(this);
             mapView.setTileSource(new XYTileSource("OSMStandard",0,19,256,".png",new String[]{"https://tile.openstreetmap.org/"},"© OpenStreetMap contributors"));
             mapView.setMultiTouchControls(true);
+            mapView.setMapOrientation(headingUp?mapHeading:0f);
             mapView.setMinZoomLevel(3.0);mapView.setMaxZoomLevel(19.0);
             mapView.getController().setZoom(mapZoom);
             mapView.getController().setCenter(mapCenter);
@@ -455,8 +469,24 @@ public class MainActivity extends Activity {
             mapStatus.setOnClickListener(v->{try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://www.openstreetmap.org/copyright")));}catch(Exception e){}});
             GpsMyLocationProvider gps=new GpsMyLocationProvider(this);
             gps.addLocationSource(android.location.LocationManager.NETWORK_PROVIDER);
-            locationOverlay=new MyLocationNewOverlay(gps,mapView);
+            final MapView targetMap=mapView;
+            locationOverlay=new MyLocationNewOverlay(gps,mapView){
+                @Override public void onLocationChanged(final android.location.Location fix,org.osmdroid.views.overlay.mylocation.IMyLocationProvider provider){
+                    super.onLocationChanged(fix,provider);
+                    if(fix==null)return;
+                    final android.location.Location copy=new android.location.Location(fix);
+                    handler.post(()->applyMapFix(targetMap,copy));
+                }
+            };
+            locationOverlay.setDirectionArrow(makeLocationArrow(false),makeLocationArrow(true));
             mapView.getOverlays().add(locationOverlay);
+            mapView.addMapListener(new org.osmdroid.events.MapListener(){
+                @Override public boolean onScroll(org.osmdroid.events.ScrollEvent e){return false;}
+                @Override public boolean onZoom(org.osmdroid.events.ZoomEvent e){
+                    if(firstMapFix&&!mapZoomPending){handler.removeCallbacks(saveMapZoomTask);handler.postDelayed(saveMapZoomTask,700);}
+                    return false;
+                }
+            });
             if(resumed){mapView.onResume();if(followLocation&&hasLocation())startLocation();}
         }catch(Exception e){
             releaseMap();
@@ -464,8 +494,42 @@ public class MainActivity extends Activity {
             label(nav,"استخدم زر فتح خرائط",12,290,522,75,21,Color.WHITE,false);
         }
     }
+    private Bitmap makeLocationArrow(boolean arrow){
+        Bitmap b=Bitmap.createBitmap(64,64,Bitmap.Config.ARGB_8888);
+        Canvas c=new Canvas(b);Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(Color.WHITE);p.setStyle(Paint.Style.FILL);
+        if(!arrow){c.drawCircle(32,32,15,p);p.setColor(0xff168dff);c.drawCircle(32,32,11,p);}
+        else{
+            Path shape=new Path();shape.moveTo(32,5);shape.lineTo(55,55);shape.lineTo(32,44);shape.lineTo(9,55);shape.close();
+            p.setColor(0xff168dff);c.drawPath(shape,p);p.setColor(Color.WHITE);p.setStyle(Paint.Style.STROKE);p.setStrokeWidth(3.5f);p.setStrokeJoin(Paint.Join.ROUND);c.drawPath(shape,p);
+        }
+        return b;
+    }
+    private void applyMapFix(MapView target,android.location.Location fix){
+        if(target!=mapView||!resumed||!followLocation)return;
+        long age=SystemClock.elapsedRealtimeNanos()-fix.getElapsedRealtimeNanos();
+        if(age<0||age>30000000000L||!fix.hasAccuracy()||fix.getAccuracy()>100f)return;
+        if(!firstMapFix){
+            firstMapFix=true;mapZoomPending=true;
+            target.getController().setZoom(preferredMapZoom);
+            mapZoomPending=false;
+        }
+        if(headingUp&&locationOverlay!=null&&locationOverlay.isFollowLocationEnabled()&&fix.hasBearing()&&fix.hasSpeed()&&fix.getSpeed()>=2.5f&&fix.getAccuracy()<=35f){
+            if(Build.VERSION.SDK_INT>=26&&fix.hasBearingAccuracy()&&fix.getBearingAccuracyDegrees()>35f)return;
+            long now=SystemClock.elapsedRealtime();
+            if(now-lastHeadingFix<500)return;
+            float wanted=(360f-fix.getBearing())%360f;
+            float delta=(wanted-mapHeading+540f)%360f-180f;
+            if(lastHeadingFix==0||Math.abs(delta)>5f){
+                mapHeading=lastHeadingFix==0?wanted:(mapHeading+delta*.45f+360f)%360f;
+                target.setMapOrientation(mapHeading);
+            }
+            lastHeadingFix=now;
+        }
+    }
     private void releaseMap(){
         if(mapView!=null){
+            handler.removeCallbacks(saveMapZoomTask);saveMapZoomTask.run();
             try{
                 org.osmdroid.api.IGeoPoint center=mapView.getMapCenter();
                 if(center!=null)mapCenter=new GeoPoint(center.getLatitude(),center.getLongitude());
@@ -488,14 +552,16 @@ public class MainActivity extends Activity {
             .setPositiveButton("متابعة",(d,w)->requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION,android.Manifest.permission.ACCESS_COARSE_LOCATION},MAP_PERMISSION))
             .setNegativeButton("إلغاء",null).show();return;
         }
-        followLocation=true;prefs.edit().putBoolean("mapFollow",true).apply();startLocation();
+        followLocation=true;prefs.edit().putBoolean("mapFollow",true).commit();
+        startLocation();
+        if(firstMapFix&&mapView!=null){mapZoomPending=true;mapView.getController().setZoom(preferredMapZoom);mapZoomPending=false;}
     }
     private void startLocation(){
         if(locationOverlay==null||!hasLocation()||!resumed)return;
         try{
             if(locationOverlay.enableMyLocation()){
                 locationOverlay.enableFollowLocation();
-                if(mapView.getZoomLevelDouble()<14)mapView.getController().setZoom(15.0);
+                android.location.Location last=locationOverlay.getLastFix();if(last!=null)applyMapFix(mapView,last);
             }else notice("تحقق من تشغيل الموقع GPS");
         }catch(Exception e){notice("تعذر الحصول على الموقع");}
     }
@@ -508,7 +574,33 @@ public class MainActivity extends Activity {
         }
         if(request==MAP_PERMISSION){if(hasLocation()){followLocation=true;prefs.edit().putBoolean("mapFollow",true).apply();startLocation();}else notice("يمكن استخدام الخريطة دون إذن الموقع");}
     }
-    private void stopLocation(){followLocation=false;prefs.edit().putBoolean("mapFollow",false).apply();if(locationOverlay!=null){locationOverlay.disableFollowLocation();locationOverlay.disableMyLocation();}}
+    private void stopLocation(){followLocation=false;prefs.edit().putBoolean("mapFollow",false).commit();if(locationOverlay!=null){locationOverlay.disableFollowLocation();locationOverlay.disableMyLocation();}}
+    private void mapDisplaySettings(){
+        String[] choices={"اتجاه الحركة أعلى الخريطة","الشمال أعلى الخريطة","استعادة تقريب الشوارع (17)"};
+        new AlertDialog.Builder(this).setTitle("عرض الخريطة").setItems(choices,(d,w)->{
+            if(w==2){preferredMapZoom=17; prefs.edit().putFloat("mapPreferredZoom",17f).commit();if(mapView!=null&&firstMapFix){mapZoomPending=true;mapView.getController().setZoom(17.0);mapZoomPending=false;}return;}
+            headingUp=w==0;prefs.edit().putBoolean("mapHeadingUp",headingUp).commit();lastHeadingFix=0;
+            if(mapView!=null&&!headingUp){mapHeading=0;mapView.setMapOrientation(0f);}
+        }).setNegativeButton("إغلاق",null).show();
+    }
+    private void recordLaunch(String event,Intent intent){
+        if(prefs==null)return;
+        String action=intent==null||intent.getAction()==null?"—":intent.getAction();
+        String kind=intent!=null&&intent.hasCategory(Intent.CATEGORY_HOME)?"HOME":intent!=null&&intent.hasCategory(Intent.CATEGORY_LAUNCHER)?"LAUNCHER":"other";
+        prefs.edit().putString("lastLaunchEvent",event+" / "+kind+" / "+action).putLong("lastLaunchTime",System.currentTimeMillis()).apply();
+    }
+    private void startupDiagnostics(){
+        String home="غير معروف";
+        try{
+            Intent i=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+            ResolveInfo info=getPackageManager().resolveActivity(i,PackageManager.MATCH_DEFAULT_ONLY);
+            if(info!=null)home=info.loadLabel(getPackageManager()).toString();
+        }catch(Exception ignored){}
+        long boot=prefs.getLong("lastBootBroadcast",0),launch=prefs.getLong("lastLaunchTime",0);
+        java.text.DateFormat df=new SimpleDateFormat("yyyy-MM-dd HH:mm:ss",Locale.US);
+        String msg="الواجهة الافتراضية: "+home+"\nآخر إشارة إقلاع: "+(boot==0?"لم تسجل بعد":df.format(new Date(boot)))+"\nآخر استدعاء للواجهة: "+(launch==0?"—":df.format(new Date(launch)))+"\n"+prefs.getString("lastLaunchEvent","—")+"\nلا يجبر التطبيق نفسه على الظهور فوق واجهات النظام.";
+        new AlertDialog.Builder(this).setTitle("تشخيص بدء التشغيل").setMessage(msg).setPositiveButton("إغلاق",null).show();
+    }
     private void openNavigation(){
         String selected=prefs.getString("nav","com.google.android.apps.maps");
         if(launch(selected))return;
@@ -748,8 +840,8 @@ public class MainActivity extends Activity {
         }).setNegativeButton("إلغاء",null).show();
     }
     private void openSettings(String action){try{startActivity(new Intent(action));}catch(Exception e){notice("الخيار غير متاح على هذا النظام");}}
-    private void settingsMenu(){String[] options={"إعدادات أندرويد","تغيير الواجهة الافتراضية","إذن التحكم بالموسيقى (الوصول للإشعارات)","اختيار تطبيق الملاحة","اختيار تطبيق ربط الهاتف","ترتيب التطبيقين المفضلين","اختيار لون مخصص","تخصيص الخلفية والسيارة","إيقاف تتبع الموقع","استئناف الصوت عند تشغيل الشاشة"};
-        new AlertDialog.Builder(this).setTitle("الإعدادات").setItems(options,(d,w)->{switch(w){case 0:openSettings(Settings.ACTION_SETTINGS);break;case 1:openSettings(Settings.ACTION_HOME_SETTINGS);break;case 2:openSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);break;case 3:pick("nav","اختيار الملاحة",null);break;case 4:pick("projection","اختيار تطبيق ربط الهاتف",null);break;case 5:reorder();break;case 6:customColor();break;case 7:visualMenu();break;case 8:stopLocation();break;case 9:resumeAudioSetting();break;}}).setNegativeButton("إغلاق",null).show();}
+    private void settingsMenu(){String[] options={"إعدادات أندرويد","تغيير الواجهة الافتراضية","إذن التحكم بالموسيقى (الوصول للإشعارات)","اختيار تطبيق الملاحة","اختيار تطبيق ربط الهاتف","ترتيب التطبيقين المفضلين","اختيار لون مخصص","تخصيص الخلفية والسيارة","إيقاف تتبع الموقع","استئناف الصوت عند تشغيل الشاشة","عرض الخريطة","تشخيص بدء التشغيل"};
+        new AlertDialog.Builder(this).setTitle("الإعدادات").setItems(options,(d,w)->{switch(w){case 0:openSettings(Settings.ACTION_SETTINGS);break;case 1:openSettings(Settings.ACTION_HOME_SETTINGS);break;case 2:openSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);break;case 3:pick("nav","اختيار الملاحة",null);break;case 4:pick("projection","اختيار تطبيق ربط الهاتف",null);break;case 5:reorder();break;case 6:customColor();break;case 7:visualMenu();break;case 8:stopLocation();break;case 9:resumeAudioSetting();break;case 10:mapDisplaySettings();break;case 11:startupDiagnostics();break;}}).setNegativeButton("إغلاق",null).show();}
     private void reorder(){String[] n=new String[2];for(int i=0;i<2;i++)n[i]=appLabel(prefs.getString("slot"+i,defaultApps[i]),defaultLabels[i]);new AlertDialog.Builder(this).setTitle("اختر الخانة الأولى").setItems(n,(d,a)->new AlertDialog.Builder(this).setTitle("تبديلها مع").setItems(n,(d2,b)->{String p=prefs.getString("slot"+a,defaultApps[a]),q=prefs.getString("slot"+b,defaultApps[b]);prefs.edit().putString("slot"+a,q).putString("slot"+b,p).apply();build();}).show()).show();}
     private void resumeAudioSetting(){
         new AlertDialog.Builder(this).setTitle("استئناف الصوت")
