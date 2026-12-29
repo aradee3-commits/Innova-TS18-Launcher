@@ -46,6 +46,10 @@ public class MainActivity extends Activity {
     private boolean dragging;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private MediaController controller;
+    private long lastSnapshotWrite=0, restoreUntil=0, lastSnapshotPosition=-1;
+    private boolean restorePending=false;
+    private String lastSnapshotIdentity="";
+    private int lastSnapshotState=-1;
     private final String[] defaultApps={"com.android.chrome","com.google.android.youtube"};
     private final String[] defaultLabels={"المتصفح","YouTube"};
     private final String[] defaultSymbols={"◎","▶"};
@@ -60,6 +64,8 @@ public class MainActivity extends Activity {
             prefs.edit().putString("nav","com.google.android.apps.maps").putBoolean("navDefaultGoogleV062",true).apply();
         }
         accent=prefs.getInt("accent",0xff28ed70);
+        restorePending=prefs.getBoolean("resumeAudio",false)&&prefs.getBoolean("lastMediaPlaying",false);
+        restoreUntil=SystemClock.elapsedRealtime()+60000;
         loadScene();
         loadSkin();
         followLocation=prefs.getBoolean("mapFollow",false);
@@ -73,7 +79,7 @@ public class MainActivity extends Activity {
         });
     }
     @Override protected void onResume(){super.onResume();resumed=true;if(mapView!=null){mapView.onResume();if(followLocation&&hasLocation())startLocation();}handler.removeCallbacks(refresh);handler.post(refresh);}
-    @Override protected void onPause(){resumed=false;if(locationOverlay!=null)locationOverlay.disableMyLocation();if(mapView!=null)mapView.onPause();handler.removeCallbacks(refresh);super.onPause();}
+    @Override protected void onPause(){saveMediaSnapshot(current(),true);resumed=false;if(locationOverlay!=null)locationOverlay.disableMyLocation();if(mapView!=null)mapView.onPause();handler.removeCallbacks(refresh);super.onPause();}
     @Override protected void onDestroy(){handler.removeCallbacks(refresh);releaseMap();super.onDestroy();}
     private void add(FrameLayout parent,View v,int x,int y,int w,int h){
         FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(Math.max(1,Math.round(w*sx)),Math.max(1,Math.round(h*sy)));
@@ -707,7 +713,11 @@ public class MainActivity extends Activity {
         }
         page.post(render);
     }
-    private void setAccent(int c){accent=c;skinTinted=null;prefs.edit().putInt("accent",c).apply();build();}
+    private void setAccent(int c){
+        boolean saved=prefs.edit().putInt("accent",c).commit();
+        accent=c;skinTinted=null;build();
+        notice(saved?"تم حفظ لون الواجهة":"تعذر حفظ اللون في ذاكرة الشاشة");
+    }
     private void customColor(){
         LinearLayout ll=new LinearLayout(this);ll.setOrientation(1);ll.setPadding(24,20,24,20);
         TextView preview=new TextView(this);preview.setText("معاينة اللون");preview.setGravity(Gravity.CENTER);preview.setTextColor(Color.WHITE);ll.addView(preview,new LinearLayout.LayoutParams(-1,70));
@@ -732,15 +742,84 @@ public class MainActivity extends Activity {
             String p=map.get(names[w]);
             if("@all".equals(p)){pick(key,title,null);return;}
             if("@access".equals(p)){openSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);return;}
-            if("@auto".equals(p)){prefs.edit().remove("music").apply();update();return;}
-            if(key!=null){prefs.edit().putString(key,p).apply();build();}
+            if("@auto".equals(p)){restorePending=false;prefs.edit().remove("music").commit();update();return;}
+            if(key!=null){if("music".equals(key)){restorePending=false;prefs.edit().putString(key,p).commit();}else prefs.edit().putString(key,p).apply();build();}
             if(key==null||!key.startsWith("slot")){if(!launch(p))notice("تعذر فتح التطبيق");}
         }).setNegativeButton("إلغاء",null).show();
     }
     private void openSettings(String action){try{startActivity(new Intent(action));}catch(Exception e){notice("الخيار غير متاح على هذا النظام");}}
-    private void settingsMenu(){String[] options={"إعدادات أندرويد","تغيير الواجهة الافتراضية","إذن التحكم بالموسيقى (الوصول للإشعارات)","اختيار تطبيق الملاحة","اختيار تطبيق ربط الهاتف","ترتيب التطبيقين المفضلين","اختيار لون مخصص","تخصيص الخلفية والسيارة","إيقاف تتبع الموقع"};
-        new AlertDialog.Builder(this).setTitle("الإعدادات").setItems(options,(d,w)->{switch(w){case 0:openSettings(Settings.ACTION_SETTINGS);break;case 1:openSettings(Settings.ACTION_HOME_SETTINGS);break;case 2:openSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);break;case 3:pick("nav","اختيار الملاحة",null);break;case 4:pick("projection","اختيار تطبيق ربط الهاتف",null);break;case 5:reorder();break;case 6:customColor();break;case 7:visualMenu();break;case 8:stopLocation();break;}}).setNegativeButton("إغلاق",null).show();}
+    private void settingsMenu(){String[] options={"إعدادات أندرويد","تغيير الواجهة الافتراضية","إذن التحكم بالموسيقى (الوصول للإشعارات)","اختيار تطبيق الملاحة","اختيار تطبيق ربط الهاتف","ترتيب التطبيقين المفضلين","اختيار لون مخصص","تخصيص الخلفية والسيارة","إيقاف تتبع الموقع","استئناف الصوت عند تشغيل الشاشة"};
+        new AlertDialog.Builder(this).setTitle("الإعدادات").setItems(options,(d,w)->{switch(w){case 0:openSettings(Settings.ACTION_SETTINGS);break;case 1:openSettings(Settings.ACTION_HOME_SETTINGS);break;case 2:openSettings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);break;case 3:pick("nav","اختيار الملاحة",null);break;case 4:pick("projection","اختيار تطبيق ربط الهاتف",null);break;case 5:reorder();break;case 6:customColor();break;case 7:visualMenu();break;case 8:stopLocation();break;case 9:resumeAudioSetting();break;}}).setNegativeButton("إغلاق",null).show();}
     private void reorder(){String[] n=new String[2];for(int i=0;i<2;i++)n[i]=appLabel(prefs.getString("slot"+i,defaultApps[i]),defaultLabels[i]);new AlertDialog.Builder(this).setTitle("اختر الخانة الأولى").setItems(n,(d,a)->new AlertDialog.Builder(this).setTitle("تبديلها مع").setItems(n,(d2,b)->{String p=prefs.getString("slot"+a,defaultApps[a]),q=prefs.getString("slot"+b,defaultApps[b]);prefs.edit().putString("slot"+a,q).putString("slot"+b,p).apply();build();}).show()).show();}
+    private void resumeAudioSetting(){
+        new AlertDialog.Builder(this).setTitle("استئناف الصوت")
+            .setMessage("عند تشغيل اللانشر، يحاول استئناف آخر مقطع كان يعمل إذا أعاد تطبيق الموسيقى نفس جلسة المقطع وأتاح التحكم بها. لا يفتح أي تطبيق تلقائيا عند الإقلاع.")
+            .setPositiveButton("تفعيل",(d,w)->{if(prefs.edit().putBoolean("resumeAudio",true).commit())notice("تم تفعيل الاستئناف التلقائي");else notice("تعذر حفظ الإعداد");})
+            .setNeutralButton("إيقاف",(d,w)->{restorePending=false;prefs.edit().putBoolean("resumeAudio",false).commit();notice("تم إيقاف الاستئناف التلقائي");})
+            .setNegativeButton("إلغاء",null).show();
+    }
+    private String mediaIdentity(MediaMetadata m){
+        if(m==null)return "";
+        String id=metadata(m,MediaMetadata.METADATA_KEY_MEDIA_ID,"");
+        if(!id.isEmpty())return "id:"+id;
+        String t=metadata(m,MediaMetadata.METADATA_KEY_TITLE,""),a=metadata(m,MediaMetadata.METADATA_KEY_ARTIST,"");
+        long d=m.getLong(MediaMetadata.METADATA_KEY_DURATION);
+        return !t.isEmpty()&&!a.isEmpty()&&d>0?"meta:"+t+"|"+a+"|"+d:"";
+    }
+    private void saveMediaSnapshot(MediaController c,boolean force){
+        if(c==null||restorePending)return;
+        try{
+            MediaMetadata m=c.getMetadata();PlaybackState state=c.getPlaybackState();
+            if(m==null||state==null)return;
+            int st=state.getState();
+            if(st!=PlaybackState.STATE_PLAYING&&st!=PlaybackState.STATE_PAUSED)return;
+            String title=metadata(m,MediaMetadata.METADATA_KEY_TITLE,"");
+            if(title.isEmpty())return;
+            String identity=mediaIdentity(m);
+            String fingerprint=c.getPackageName()+"|"+identity+"|"+title;
+            long now=SystemClock.elapsedRealtime(),pos=position(c);
+            boolean same=fingerprint.equals(lastSnapshotIdentity)&&st==lastSnapshotState;
+            if(!force&&same&&now-lastSnapshotWrite<8000)return;
+            if(!force&&same&&st==PlaybackState.STATE_PAUSED&&pos==lastSnapshotPosition)return;
+            android.content.SharedPreferences.Editor edit=prefs.edit()
+                .putString("lastMediaPackage",c.getPackageName())
+                .putString("lastMediaIdentity",identity)
+                .putString("lastMediaTitle",title)
+                .putString("lastMediaArtist",metadata(m,MediaMetadata.METADATA_KEY_ARTIST,""))
+                .putLong("lastMediaPosition",pos)
+                .putLong("lastMediaDuration",duration(c))
+                .putBoolean("lastMediaPlaying",st==PlaybackState.STATE_PLAYING);
+            if(force)edit.commit();else edit.apply();
+            lastSnapshotWrite=now;lastSnapshotIdentity=fingerprint;lastSnapshotState=st;lastSnapshotPosition=pos;
+        }catch(Exception ignored){}
+    }
+    private boolean canShowSavedMedia(String selected){
+        String pkg=prefs.getString("lastMediaPackage","");
+        return !pkg.isEmpty()&&(selected.isEmpty()||selected.equals(pkg));
+    }
+    private boolean restoreSameMedia(MediaController c){
+        if(c==null)return false;
+        String saved=prefs.getString("lastMediaIdentity","");
+        if(saved.isEmpty()||!saved.equals(mediaIdentity(c.getMetadata()))||!c.getPackageName().equals(prefs.getString("lastMediaPackage","")))return false;
+        PlaybackState state=c.getPlaybackState();if(state==null)return false;
+        if(state.getState()==PlaybackState.STATE_PLAYING)return true;
+        if(state.getState()!=PlaybackState.STATE_PAUSED&&state.getState()!=PlaybackState.STATE_STOPPED)return false;
+        if(!supports(c,PlaybackState.ACTION_PLAY)&&!supports(c,PlaybackState.ACTION_PLAY_PAUSE))return false;
+        try{
+            long pos=prefs.getLong("lastMediaPosition",0),d=duration(c);
+            if(d>0&&pos>5000&&pos<d&&position(c)<2000&&supports(c,PlaybackState.ACTION_SEEK_TO))c.getTransportControls().seekTo(pos);
+            c.getTransportControls().play();return true;
+        }catch(Exception e){return false;}
+    }
+    private void maybeResumeMedia(MediaController c){
+        if(!restorePending||!resumed)return;
+        if(SystemClock.elapsedRealtime()>restoreUntil){restorePending=false;return;}
+        if(c==null)return;
+        String saved=prefs.getString("lastMediaIdentity","");
+        if(saved.isEmpty()){restorePending=false;return;}
+        if(!c.getPackageName().equals(prefs.getString("lastMediaPackage",""))||!saved.equals(mediaIdentity(c.getMetadata())))return;
+        if(restoreSameMedia(c)){restorePending=false;lastSnapshotWrite=SystemClock.elapsedRealtime();}
+    }
     private MediaController current(){
         String selected=prefs.getString("music","");
         try{
@@ -759,21 +838,33 @@ public class MainActivity extends Activity {
     private void update(){
         if(clock==null)return;
         Date now=new Date();clock.setText(new SimpleDateFormat("HH:mm",Locale.US).format(now));date.setText(new SimpleDateFormat("EEEE، d MMMM",new Locale("ar")).format(now));
-        controller=current();MediaMetadata m=controller==null?null:controller.getMetadata();PlaybackState p=controller==null?null:controller.getPlaybackState();
+        controller=current();maybeResumeMedia(controller);saveMediaSnapshot(controller,false);MediaMetadata m=controller==null?null:controller.getMetadata();PlaybackState p=controller==null?null:controller.getPlaybackState();
         String selected=prefs.getString("music","");
-        source.setText(appLabel(controller!=null?controller.getPackageName():selected,"الموسيقى")+" ▾");
-        track.setText(metadata(m,MediaMetadata.METADATA_KEY_TITLE,"اختر منصة أو شغّل مقطعاً"));
-        artist.setText(metadata(m,MediaMetadata.METADATA_KEY_ARTIST,controller==null?"لا توجد جلسة وسائط متاحة":""));
+        boolean cached=controller==null&&canShowSavedMedia(selected);
+        String shownPackage=controller!=null?controller.getPackageName():cached?prefs.getString("lastMediaPackage",""):selected;
+        source.setText(appLabel(shownPackage,"الموسيقى")+" ▾");
+        track.setText(cached?prefs.getString("lastMediaTitle","آخر مقطع"):metadata(m,MediaMetadata.METADATA_KEY_TITLE,"اختر منصة أو شغّل مقطعاً"));
+        artist.setText(cached?"آخر مقطع محفوظ • اضغط تشغيل":metadata(m,MediaMetadata.METADATA_KEY_ARTIST,controller==null?"لا توجد جلسة وسائط متاحة":""));
         Bitmap b=m==null?null:m.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);if(b==null&&m!=null)b=m.getBitmap(MediaMetadata.METADATA_KEY_ART);
-        if(b!=null)album.setImageBitmap(b);else{Drawable d=appIcon(controller!=null?controller.getPackageName():selected);if(d==null)d=getDrawable(com.innova.ts18.launcher.R.drawable.launcher_icon);album.setImageDrawable(d);}
-        long dur=duration(controller),pos=position(controller);
-        elapsed.setText(controller==null?"--:--":fmt(pos));total.setText(dur==0?"--:--":fmt(dur));
+        if(b!=null)album.setImageBitmap(b);else{Drawable d=appIcon(shownPackage);if(d==null)d=getDrawable(com.innova.ts18.launcher.R.drawable.launcher_icon);album.setImageDrawable(d);}
+        long dur=cached?prefs.getLong("lastMediaDuration",0):duration(controller),pos=cached?prefs.getLong("lastMediaPosition",0):position(controller);
+        elapsed.setText(controller==null&&!cached?"--:--":fmt(pos));total.setText(dur==0?"--:--":fmt(dur));
         seek.setEnabled(dur>0&&supports(controller,PlaybackState.ACTION_SEEK_TO));
         if(!dragging)seek.setProgress(dur>0?(int)Math.min(1000,pos*1000/dur):0);
         play.setText(p!=null&&p.getState()==PlaybackState.STATE_PLAYING?"Ⅱ":"▶");
     }
     private void transport(int a){
-        MediaController c=current();if(c==null){notice("افتح منصة الموسيقى واسمح بالوصول للإشعارات");return;}
+        restorePending=false;
+        MediaController c=current();
+        if(c==null){
+            if(a==2){
+                String pkg=prefs.getString("music","");
+                if(pkg.isEmpty())pkg=prefs.getString("lastMediaPackage","");
+                if(!pkg.isEmpty()&&launch(pkg)){notice("استأنف المقطع من تطبيق الموسيقى إذا لم يبدأ تلقائيا");return;}
+                musicChoice();return;
+            }
+            notice("لا توجد جلسة تشغيل؛ اضغط تشغيل لفتح منصة الموسيقى");return;
+        }
         MediaController.TransportControls t=c.getTransportControls();
         try{switch(a){
         case 0:case 4:if(supports(c,PlaybackState.ACTION_SEEK_TO)){long d=duration(c);long pos=Math.max(0,position(c)+(a==0?-15000:15000));t.seekTo(d>0?Math.min(d,pos):pos);}else notice("التقديم والتأخير غير مدعومين");break;
